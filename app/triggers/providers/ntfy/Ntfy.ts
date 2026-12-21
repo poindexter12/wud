@@ -85,6 +85,7 @@ class Ntfy extends Trigger {
     maskConfiguration(): NtfyConfiguration {
         return {
             ...this.configuration,
+            topic: Ntfy.mask(this.configuration.topic),
             auth: this.configuration.auth
                 ? {
                       user: Ntfy.mask(this.configuration.auth.user),

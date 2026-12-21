@@ -102,6 +102,8 @@ test('validateConfiguration should throw error when invalid', async () => {
 
 test('maskConfiguration should mask sensitive data', async () => {
     ntfy.configuration = {
+        url: 'https://ntfy.sh',
+        topic: 'wud-a1b2c3d4',
         auth: {
             user: 'user',
             password: 'password',
@@ -109,6 +111,8 @@ test('maskConfiguration should mask sensitive data', async () => {
         },
     };
     expect(ntfy.maskConfiguration()).toEqual({
+        url: 'https://ntfy.sh',
+        topic: 'w**********4',
         auth: {
             user: 'u**r',
             password: 'p******d',

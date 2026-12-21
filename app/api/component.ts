@@ -2,6 +2,7 @@
 import express from 'express';
 import nocache from './nocache';
 import * as registry from '../registry';
+import Component from '../registry/Component';
 
 /**
  * Map a Component to a displayable (api/ui) item.
@@ -14,7 +15,9 @@ function mapComponentToItem(key, component) {
         id: key,
         type: component.type,
         name: component.name,
-        configuration: component.maskConfiguration(),
+        configuration: Component.maskUrlCredentials(
+            component.maskConfiguration(),
+        ),
         // Triggers expose whether they can run once for several containers
         ...(typeof component.supportsBatch === 'function'
             ? { supportsBatch: component.supportsBatch() }
