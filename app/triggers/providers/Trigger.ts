@@ -3,7 +3,12 @@ import Component, { ComponentConfiguration } from '../../registry/Component';
 import * as event from '../../event';
 import * as storeContainer from '../../store/container';
 import { getTriggerCounter } from '../../prometheus/trigger';
-import { fullName, Container } from '../../model/container';
+import {
+    fullName,
+    getRoleContainer,
+    Container,
+    TagRole,
+} from '../../model/container';
 import { isImageVersion } from '../../model/versionSource';
 import { ObjectSchema } from 'joi';
 
@@ -36,6 +41,8 @@ export interface TriggerConfiguration extends ComponentConfiguration {
 export interface ContainerReport {
     container: Container;
     changed: boolean;
+    /** `changed` for each role that overrides the default tag filters. */
+    changedRoles?: Partial<Record<TagRole, boolean>>;
 }
 
 /** Per-service outcome of a (project-scope) rollback. */
@@ -296,8 +303,9 @@ class Trigger extends Component {
      * @param containerReport
      * @returns {Promise<void>}
      */
-    async handleContainerReport(containerReport: ContainerReport) {
+    async handleContainerReport(report: ContainerReport) {
         try {
+            const containerReport = this.getRoleReport(report);
             // Filter on changed containers with update available and passing trigger threshold
             if (
                 containerReport?.container &&
@@ -372,6 +380,7 @@ class Trigger extends Component {
         // Filter on containers with update available and passing trigger threshold
         try {
             const containerReportsFiltered = containerReports
+                .map((containerReport) => this.getRoleReport(containerReport))
                 .filter(
                     (containerReport) =>
                         containerReport.changed || !this.configuration.once,
@@ -447,6 +456,35 @@ class Trigger extends Component {
 
     isMutating(): boolean {
         return ['docker', 'dockercompose', 'nomad'].includes(this.type);
+    }
+
+    /**
+     * Which tag filters this trigger follows (`wud.update.tag.*` when it
+     * changes the running container, `wud.notify.tag.*` otherwise).
+     * `undefined` to always follow the default ones.
+     */
+    getTagRole(): TagRole | undefined {
+        return this.isMutating() ? 'update' : 'notify';
+    }
+
+    /**
+     * Get the container with the result this trigger must act on.
+     */
+    getRoleContainer(container: Container): Container {
+        const role = this.getTagRole();
+        return role ? getRoleContainer(container, role) : container;
+    }
+
+    private getRoleReport(report: ContainerReport): ContainerReport {
+        const role = this.getTagRole();
+        if (!report?.container || !role) {
+            return report;
+        }
+        return {
+            ...report,
+            container: this.getRoleContainer(report.container),
+            changed: report.changedRoles?.[role] ?? report.changed,
+        };
     }
 
     async handleContainerUpdateSuccess(container: Container) {
@@ -731,10 +769,10 @@ class Trigger extends Component {
      */
     async handleContainerPreload(report: ContainerReport) {
         try {
-            const container = report?.container;
-            if (!container) {
+            if (!report?.container) {
                 return;
             }
+            const container = this.getRoleContainer(report.container);
             if (container.error !== undefined) {
                 return;
             }

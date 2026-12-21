@@ -63,6 +63,7 @@ import {
     validate as validateContainer,
     fullName,
     Container,
+    getChangedRoles,
     hasTransitionedOutOfCooldown,
 } from '../../../model/container';
 import * as registry from '../../../registry';
@@ -73,7 +74,10 @@ import {
 } from '../../../registries/registryProvider';
 import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
+import Watcher, {
+    ContainerReport,
+    createDelayConfigurationSchema,
+} from '../../Watcher';
 import { resolveCandidateUpdate } from '../../candidateResolution';
 import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
@@ -81,6 +85,7 @@ import {
     wudVersionSource,
     workloadVersion,
 } from '../../../model/versionSource';
+import { findRoleResults } from '../../roleTagFilters';
 import Component, { ComponentConfiguration } from '../../../registry/Component';
 
 // ─── Types & constants ────────────────────────────────────────────────────────
@@ -476,10 +481,11 @@ export class Nomad extends Watcher {
         logContainer.debug('Start watching');
 
         try {
-            containerWithResult.result = await this.findNewVersion(
-                container,
-                logContainer,
+            const result = await this.findNewVersion(container, logContainer);
+            const roles = await findRoleResults(container, (roleContainer) =>
+                this.findNewVersion(roleContainer, logContainer),
             );
+            containerWithResult.result = roles ? { ...result, roles } : result;
         } catch (e: any) {
             logContainer.warn(`Error when processing (${e.message})`);
             logContainer.debug(this.errorForRegistryLog(e));
@@ -1224,7 +1230,7 @@ export class Nomad extends Watcher {
         const logContainer = this.log.child({
             container: fullName(containerWithResult),
         });
-        const containerReport = {
+        const containerReport: ContainerReport = {
             container: containerWithResult,
             changed: false,
         };
@@ -1257,6 +1263,10 @@ export class Nomad extends Watcher {
             containerReport.changed =
                 (resultChanged || transitionedOutOfCooldown) &&
                 isUpdateAvailable;
+            containerReport.changedRoles = getChangedRoles(
+                containerReport.container,
+                containerInDb,
+            );
         }
         return containerReport;
     }

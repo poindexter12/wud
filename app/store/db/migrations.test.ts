@@ -11,7 +11,8 @@ describe('SQLite DDL migrations', () => {
                 .prepare('SELECT id, name FROM __wud_migrations ORDER BY id')
                 .all() as { id: number; name: string }[];
             expect(applied.length).toBe(migrations.length);
-            expect(applied[applied.length - 1]).toEqual({
+            // Fork migrations (ids from 1012) come after the upstream ones.
+            expect(applied).toContainEqual({
                 id: 13,
                 name: '0013_image_and_result_revision',
             });

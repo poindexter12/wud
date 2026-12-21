@@ -682,6 +682,10 @@ describe('Docker Watcher', () => {
         test.each([false, true])('accepts a tag map (JSON: %s)', (asJson) => {
             const rules = {
                 'Db.Service_1': { taginclude: '^18', tagexclude: '' },
+                db: {
+                    update: { taginclude: '^18' },
+                    notify: { tagexclude: '' },
+                },
             };
             const validated = docker.validateConfiguration({
                 containertags: asJson ? JSON.stringify(rules) : rules,
@@ -701,6 +705,9 @@ describe('Docker Watcher', () => {
             { db: { watchdigest: true } },
             { db: { tagexclude: false } },
             { db: { taginclude: '[' } },
+            { db: { update: {} } },
+            { db: { update: { taginclude: '[' } } },
+            { db: { other: { taginclude: '^18' } } },
         ])('rejects invalid tag maps %j', (containertags) => {
             expect(() =>
                 docker.validateConfiguration({ containertags }),

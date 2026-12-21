@@ -253,6 +253,13 @@ class Mqtt extends Trigger {
     };
 
     /**
+     * The topic mirrors the stored container: always publish the default result.
+     */
+    getTagRole(): undefined {
+        return undefined;
+    }
+
+    /**
      * Send an MQTT message with new image version details.
      *
      * @param container the container
