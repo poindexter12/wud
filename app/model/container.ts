@@ -158,6 +158,10 @@ export function parseDelayFrom(
     return CONTAINER_DELAY_FROM.find((known) => known === normalized);
 }
 
+/** What a trigger does with an update: report it, or apply it. */
+export const TAG_ROLES = ['notify', 'update'] as const;
+export type TagRole = (typeof TAG_ROLES)[number];
+
 export interface ContainerResult {
     tag?: string;
     digest?: string;
@@ -174,6 +178,10 @@ export interface ContainerResult {
         minor?: string;
         patch?: string;
     };
+    /** Results of the roles that override the default tag filters. */
+    roles?: Partial<
+        Record<TagRole, Omit<ContainerResult, 'candidates' | 'hook' | 'roles'>>
+    >;
     hook?: {
         phase: string;
         parentTrigger: string;
@@ -304,6 +312,18 @@ export function parseDurationMs(
     }
 }
 
+const resultSchema = joi.object({
+    tag: joi.string().min(1),
+    digest: joi.string(),
+    indexDigest: joi.string(),
+    created: joi.string().isoDate(),
+    detectedAt: joi.string().isoDate(),
+    version: joi.string(),
+    link: httpUriSchema.optional().allow(''),
+    changelogUrl: httpUriSchema.optional().allow(''),
+    preloaded: joi.boolean().optional(),
+});
+
 // Container data schema
 const schema = joi.object({
     id: joi.string().min(1).required(),
@@ -384,22 +404,16 @@ const schema = joi.object({
                 .optional(),
         })
         .required(),
-    result: joi.object({
-        tag: joi.string().min(1),
-        digest: joi.string(),
-        indexDigest: joi.string(),
-        created: joi.string().isoDate(),
-        detectedAt: joi.string().isoDate(),
-        version: joi.string(),
-        link: httpUriSchema.optional().allow(''),
-        changelogUrl: httpUriSchema.optional().allow(''),
-        preloaded: joi.boolean().optional(),
+    result: resultSchema.keys({
         candidates: joi
             .object({
                 major: joi.string(),
                 minor: joi.string(),
                 patch: joi.string(),
             })
+            .optional(),
+        roles: joi
+            .object({ notify: resultSchema, update: resultSchema })
             .optional(),
         hook: joi.object({
             phase: joi.string().valid('pre', 'post', 'failure', 'rollback'),
@@ -1042,7 +1056,7 @@ export function getBaselineTag(container: Container): string {
  * @param container
  * @returns {boolean}
  */
-function isCandidateUpdateAvailable(container: Container): boolean {
+export function isCandidateUpdateAvailable(container: Container): boolean {
     if (container.image === undefined || container.result === undefined) {
         return false;
     }
@@ -1566,6 +1580,97 @@ export function hasTransitionedOutOfCooldown(
           : Boolean(containerInDb.updateAvailable);
 
     return (!wasUpdateAvailable || wasCoolingDown) && isUpdateAvailable;
+}
+
+/**
+ * Get a tag filter label of a role (e.g. `wud.update.tag.include`).
+ */
+export function getRoleLabel(
+    container: Pick<Container, 'labels'>,
+    role: TagRole,
+    field: 'include' | 'exclude' | 'transform',
+): string | undefined {
+    const suffix = `${role}.tag.${field}`;
+    return (
+        container.labels?.[`wud.${suffix}`] ??
+        container.labels?.[`getwud.app/${suffix}`]
+    );
+}
+
+/**
+ * Get the container as seen by a role: the result found with the tag filters of
+ * that role replaces the default one, and computed properties follow.
+ * The container itself is returned when the role has no override.
+ */
+export function getRoleContainer(
+    container: Container,
+    role: TagRole,
+): Container {
+    if (!container.result) {
+        return container;
+    }
+    const transform = getRoleLabel(container, role, 'transform');
+    const hasRoleLabel =
+        transform !== undefined ||
+        getRoleLabel(container, role, 'include') !== undefined ||
+        getRoleLabel(container, role, 'exclude') !== undefined;
+    const roles = container.result.roles;
+    if (!roles?.[role] && !hasRoleLabel) {
+        return container;
+    }
+    // Role not looked up yet: no update, rather than one its filters may reject
+    const result = roles?.[role] ?? { tag: getBaselineTag(container) };
+    const transformTags = (transform ?? container.transformTags) || undefined;
+    return validate({
+        ...container,
+        checkedAt: container.checkedAt,
+        updatedAt: container.updatedAt,
+        transformTags,
+        image: {
+            ...container.image,
+            tag: {
+                ...container.image.tag,
+                semver:
+                    transform === undefined
+                        ? container.image.tag.semver
+                        : Boolean(
+                              parseSemver(
+                                  transformTag(
+                                      transformTags,
+                                      getBaselineTag(container),
+                                      container,
+                                  ),
+                              ),
+                          ),
+            },
+        },
+        result: { ...result, roles },
+    });
+}
+
+/**
+ * Tell, for each role that overrides the default tag filters, whether its
+ * result changed since the stored container (or is available, without one).
+ * @returns undefined when no role has an override
+ */
+export function getChangedRoles(
+    container: Container,
+    containerInDb?: Container,
+): Partial<Record<TagRole, boolean>> | undefined {
+    const changedRoles: Partial<Record<TagRole, boolean>> = {};
+    for (const role of TAG_ROLES) {
+        const roleContainer = getRoleContainer(container, role);
+        if (roleContainer !== container) {
+            const roleInDb =
+                containerInDb && getRoleContainer(containerInDb, role);
+            changedRoles[role] =
+                Boolean(roleContainer.updateAvailable) &&
+                (!roleInDb ||
+                    Boolean(roleInDb.resultChanged?.(roleContainer)) ||
+                    hasTransitionedOutOfCooldown(roleInDb, roleContainer));
+        }
+    }
+    return Object.keys(changedRoles).length > 0 ? changedRoles : undefined;
 }
 
 /**

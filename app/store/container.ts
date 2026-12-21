@@ -3,7 +3,11 @@ import { eq, and, desc, sql } from 'drizzle-orm';
 import logger from '../log';
 import * as schema from './db/schema';
 import { getDb } from './db';
-import { Container, validate as validateContainer } from '../model/container';
+import {
+    Container,
+    TAG_ROLES,
+    validate as validateContainer,
+} from '../model/container';
 import { wudVersionSource } from '../model/versionSource';
 import {
     emitContainerAdded,
@@ -103,6 +107,7 @@ function buildContainerFromRows(
                 version: historyRow.version ?? undefined,
                 link: historyRow.link ?? undefined,
                 candidates: historyRow.candidates ?? undefined,
+                roles: historyRow.roles ?? undefined,
                 preloaded:
                     historyRow.preloaded !== null &&
                     historyRow.preloaded !== undefined
@@ -224,6 +229,7 @@ export function completeContainerShapeForApi(container: Container): Container {
             version: container.result.version ?? undefined,
             link: container.result.link ?? undefined,
             candidates: container.result.candidates ?? undefined,
+            roles: container.result.roles ?? undefined,
             preloaded: container.result.preloaded ?? undefined,
         };
     }
@@ -270,6 +276,27 @@ function stampDetection(
     container.result.detectedAt = storedDetectedAt
         ? normalizeSqliteTimestamp(storedDetectedAt)
         : new Date().toISOString();
+}
+
+/**
+ * Same as stampDetection for the role results. They live in the history row of
+ * the default result, so a role result is compared to its own previous value.
+ */
+function stampRoleDetections(container: Container, previous?: Container) {
+    for (const role of TAG_ROLES) {
+        const result = container.result?.roles?.[role];
+        if (!result) {
+            continue;
+        }
+        const known = previous?.result?.roles?.[role];
+        const isSame =
+            known?.tag === result.tag && known?.digest === result.digest;
+        result.detectedAt =
+            (isSame && known?.detectedAt) || new Date().toISOString();
+        if (isSame) {
+            result.preloaded ??= known?.preloaded;
+        }
+    }
 }
 
 /**
@@ -334,6 +361,7 @@ export function insertContainer(container: any): Container {
     // 3. Insert initial history
     if (containerToSave.result || containerToSave.error) {
         stampDetection(containerToSave);
+        stampRoleDetections(containerToSave);
         db.insert(schema.containerResultsHistory)
             .values({
                 containerId: containerToSave.id,
@@ -344,6 +372,7 @@ export function insertContainer(container: any): Container {
                 version: containerToSave.result?.version,
                 link: containerToSave.result?.link,
                 candidates: containerToSave.result?.candidates,
+                roles: containerToSave.result?.roles,
                 preloaded: containerToSave.result?.preloaded ?? null,
                 updateAvailable: containerToSave.updateAvailable,
                 updateKind: containerToSave.updateKind?.kind,
@@ -491,6 +520,7 @@ export function updateContainer(
 
     // 3. Update history: append if changed or if first result, otherwise touch timestamp
     if (containerToReturn.result || containerToReturn.error) {
+        stampRoleDetections(containerToReturn, previousContainer);
         const latestHistory = db
             .select()
             .from(schema.containerResultsHistory)
@@ -562,6 +592,7 @@ export function updateContainer(
                     version:
                         containerToReturn.result?.version ?? clearedVersion,
                     candidates: containerToReturn.result?.candidates ?? null,
+                    roles: containerToReturn.result?.roles ?? null,
                     preloaded: preloadedToPersist,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
@@ -607,6 +638,7 @@ export function updateContainer(
                     version: containerToReturn.result?.version,
                     link: containerToReturn.result?.link,
                     candidates: containerToReturn.result?.candidates,
+                    roles: containerToReturn.result?.roles,
                     preloaded: preloadedToInsert,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
@@ -859,6 +891,27 @@ export function markContainerPreloaded(
         latestHistory.errorMessage !== undefined
     ) {
         return undefined;
+    }
+
+    // A role result has its own flag
+    let isRoleResult = false;
+    const roles = structuredClone(latestHistory.roles ?? {});
+    for (const role of TAG_ROLES) {
+        const result = roles[role];
+        if (
+            result &&
+            result.tag === expectedResult.tag &&
+            result.digest === expectedResult.digest
+        ) {
+            result.preloaded = preloaded;
+            isRoleResult = true;
+        }
+    }
+    if (isRoleResult) {
+        db.update(schema.containerResultsHistory)
+            .set({ roles })
+            .where(eq(schema.containerResultsHistory.id, latestHistory.id))
+            .run();
     }
 
     if (

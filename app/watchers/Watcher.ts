@@ -7,6 +7,7 @@ import {
     CONTAINER_DELAY_FROM,
     parseDelayFrom,
     parseDurationMs,
+    TagRole,
 } from '../model/container';
 import { isOneshot } from '../runtime/mode';
 import * as event from '../event';
@@ -76,6 +77,8 @@ export interface ReconcileOptions {
 export interface ContainerReport {
     container: Container;
     changed: boolean;
+    /** `changed` for each role that overrides the default tag filters. */
+    changedRoles?: Partial<Record<TagRole, boolean>>;
 }
 
 /**

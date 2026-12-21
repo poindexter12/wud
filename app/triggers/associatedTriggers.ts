@@ -113,7 +113,8 @@ export function getAssociatedTriggerIds(
                 if (
                     excludedTrigger &&
                     Trigger.isExcludeThresholdReached(
-                        container,
+                        trigger.getRoleContainer?.(container as Container) ??
+                            container,
                         excludedTrigger.threshold,
                     )
                 ) {

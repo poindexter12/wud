@@ -186,6 +186,8 @@ In addition to provider-specific settings, all triggers support the following co
 - **`minor-only`**: Executes the trigger only for `minor` semver updates.
 - **`patch`**: Executes the trigger only for `patch` semver updates.
 
+The threshold is compared with the newest version matching the tag filters of the container. To keep applying minor and patch versions while a new major is available, see [Different Filters for Notifications and Updates](../watchers/labels.md#different-filters-for-notifications-and-updates).
+
 :::tip[SemVer Evaluation for Digest Updates]
 WUD compares versions from OCI metadata (`org.opencontainers.image.version`) or a configured [image version source](../watchers/labels.md#image-version-source). A digest change counts as a `rebuild` when both versions are equal under SemVer. It passes the `all`, `major`, `minor` and `patch` thresholds and fails the `*-only` thresholds.
 
