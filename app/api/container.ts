@@ -166,6 +166,17 @@ export async function getContainerTriggers(req, res) {
 }
 
 /**
+ * Why a trigger must not run by hand for a container, or undefined.
+ * Fails closed for a trigger that cannot tell.
+ */
+function getManualRunRefusal(trigger, container: Container) {
+    if (typeof trigger.getManualRunRefusal !== 'function') {
+        return `Trigger ${trigger.getId?.() ?? ''} cannot be run manually`;
+    }
+    return trigger.getManualRunRefusal(container);
+}
+
+/**
  * Run trigger for a specific container.
  * @param {*} req
  * @param {*} res
@@ -185,6 +196,20 @@ export async function runTriggerForContainer(req, res) {
             try {
                 if (overrideCooldown) {
                     containerToTrigger.overrideCooldown = true;
+                }
+                const refusal = getManualRunRefusal(
+                    triggerToRun,
+                    containerToTrigger,
+                );
+                if (refusal) {
+                    log.info(
+                        `Trigger run refused (type=${triggerType}, name=${triggerName}, container=${containerToTrigger.name}) (${refusal})`,
+                    );
+                    res.status(400).json({
+                        error: 'Bad Request',
+                        message: refusal,
+                    });
+                    return;
                 }
                 await triggerToRun.trigger(containerToTrigger);
                 log.info(
@@ -295,13 +320,17 @@ export async function runTriggerForContainers(req, res) {
         });
     }
 
-    // Notification triggers do not filter on their own: only hand over
-    // containers with a pending, non-snoozed update.
+    // Apply the same checks as a container report (pending update,
+    // threshold, ondigest, trigger enabled for the container): only hand
+    // over the containers that pass them.
+    const refusals: string[] = [];
     const containersToTrigger = containers.filter((container) => {
-        if (!container.updateAvailable || container.isSnoozed) {
+        const refusal = getManualRunRefusal(triggerToRun, container);
+        if (refusal) {
             log.info(
-                `Container ${container.name} has no pending update => skipped from batch (type=${triggerType}, name=${triggerName})`,
+                `${refusal} => skipped from batch (type=${triggerType}, name=${triggerName})`,
             );
+            refusals.push(refusal);
             return false;
         }
         return true;
@@ -309,7 +338,7 @@ export async function runTriggerForContainers(req, res) {
     if (containersToTrigger.length === 0) {
         res.status(400).json({
             error: 'Bad Request',
-            message: 'None of the containers has a pending update',
+            message: `None of the containers can run this trigger (${refusals.join('; ')})`,
         });
         return;
     }
