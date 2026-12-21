@@ -34,6 +34,8 @@ export interface RegistryState {
 
 type ComponentKind = keyof RegistryState;
 
+const WATCHER_PROVIDERS = ['docker', 'kubernetes', 'nomad', 'swarm'];
+
 /**
  * Registry state.
  */
@@ -228,6 +230,25 @@ async function registerComponentsOfKind(
 }
 
 /**
+ * Check whether a watcher is configured, even if it is not registered yet
+ * (watchers register concurrently).
+ */
+export function isWatcherConfigured(name: string): boolean {
+    const configurations = getWatcherConfigurations();
+    const keys = Object.keys(configurations);
+    if (keys.length === 0) {
+        return name === 'local';
+    }
+    return keys
+        .flatMap((key) =>
+            WATCHER_PROVIDERS.includes(key.toLowerCase())
+                ? Object.keys(configurations[key.toLowerCase()] ?? {})
+                : [key],
+        )
+        .some((watcherName) => watcherName.toLowerCase() === name);
+}
+
+/**
  * Register watchers.
  * @returns {Promise}
  */
@@ -249,13 +270,11 @@ async function registerWatchers() {
                 ),
             );
         } else {
-            const knownProviders = ['docker', 'kubernetes', 'nomad', 'swarm'];
-
             watchersToRegister = watchersToRegister.concat(
                 Object.keys(configurations).flatMap((key) => {
                     const keyNormalized = key.toLowerCase();
 
-                    if (knownProviders.includes(keyNormalized)) {
+                    if (WATCHER_PROVIDERS.includes(keyNormalized)) {
                         // New format: WUD_WATCHER_KUBERNETES_MYCLUSTER_* or WUD_WATCHER_DOCKER_LOCAL_*
                         // First-level key is the provider, second level is the watcher name
                         const providerConfigurations =
