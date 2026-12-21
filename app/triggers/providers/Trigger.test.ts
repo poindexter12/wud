@@ -1113,6 +1113,7 @@ describe('rollback notifications', () => {
 
     test('handleContainerRollback should forward the report to triggerRollback', async () => {
         trigger.type = 'slack';
+        trigger.configuration.events = ['available', 'rollback'];
         const spy = jest
             .spyOn(trigger, 'triggerRollback')
             .mockResolvedValue(undefined);
@@ -1123,6 +1124,28 @@ describe('rollback notifications', () => {
         };
         await trigger.handleContainerRollback(report);
         expect(spy).toHaveBeenCalledWith(report);
+    });
+
+    test('handleContainerRollback should skip a trigger whose events do not include rollback', async () => {
+        trigger.type = 'slack';
+        trigger.configuration.events = ['available'];
+        const spy = jest
+            .spyOn(trigger, 'triggerRollback')
+            .mockResolvedValue(undefined);
+        await trigger.handleContainerRollback({
+            scope: 'container',
+            container: { name: 'test' },
+            status: 'succeeded',
+        });
+        expect(spy).not.toHaveBeenCalled();
+    });
+
+    test('getDefaultEvents should add rollback for triggers that report rollbacks', () => {
+        expect(trigger.getDefaultEvents()).toEqual(['available']);
+        jest.spyOn(trigger, 'supportsRollbackNotifications').mockReturnValue(
+            true,
+        );
+        expect(trigger.getDefaultEvents()).toEqual(['available', 'rollback']);
     });
 
     test('handleContainerRollback should swallow notification errors', async () => {
