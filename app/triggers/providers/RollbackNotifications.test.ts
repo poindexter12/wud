@@ -43,6 +43,7 @@ const NOTIFIERS: [string, any][] = [
     ['amqp', Amqp],
     ['apprise', Apprise],
     ['bark', Bark],
+    ['command', Command],
     ['discord', Discord],
     ['gotify', Gotify],
     ['homeassistant', Homeassistant],
@@ -70,7 +71,6 @@ const NOTIFIERS: [string, any][] = [
 ];
 
 const EXCLUDED: [string, any][] = [
-    ['command', Command],
     ['docker', Docker],
     ['dockercompose', Dockercompose],
     ['githubactions', Githubactions],
@@ -80,9 +80,9 @@ const EXCLUDED: [string, any][] = [
 ];
 
 describe('rollback notification coverage matrix (§9.2)', () => {
-    test('declares exactly the 27 notification triggers as supporting rollback', () => {
-        expect(NOTIFIERS).toHaveLength(27);
-        expect(EXCLUDED).toHaveLength(7);
+    test('declares exactly the 28 notification triggers as supporting rollback', () => {
+        expect(NOTIFIERS).toHaveLength(28);
+        expect(EXCLUDED).toHaveLength(6);
     });
 
     test.each(NOTIFIERS)(

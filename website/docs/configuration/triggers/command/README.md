@@ -145,3 +145,21 @@ The following environment variables are exported to the child process:
 ### In Batch Mode (One execution for a batch of updates)
 
 - `containers_json`: Full serialized JSON array containing all updated container objects
+
+### On Rollbacks
+
+The command also runs when the Docker or Docker Compose trigger rolls an update back, but only if its events include `rollback` (`WUD_TRIGGER_COMMAND_{trigger_name}_EVENTS=available,rollback`); by default it does not. It gets the variables of the container listed above (when the rollback is for one container), plus:
+
+- `update_event`: `rollback`
+- `name`: Container name, or the Compose file for a project rollback
+- `rollback_scope`: `container` or `project`
+- `rollback_status`: `succeeded` or `failed`
+- `rollback_reason`: Why the update was rolled back (e.g. `unhealthy`)
+- `rollback_old_image`: Image the container was rolled back to
+- `rollback_new_image`: Image that was rolled back
+- `rollback_archive_name`: Name the previous container is kept under, when a rollback fails
+- `rollback_compose_file`: Compose file, for a project rollback
+- `rollback_error_step`, `rollback_error_message`: Where and why a rollback failed
+- `rollback_json`: Full serialized JSON representation of the rollback report
+
+A command that exits with a non-zero status is logged as an execution error, as for updates.

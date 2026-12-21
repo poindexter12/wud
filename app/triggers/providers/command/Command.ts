@@ -1,7 +1,7 @@
 import util from 'node:util';
 import child_process, { ExecException } from 'node:child_process';
 import { ObjectSchema } from 'joi';
-import Trigger, { TriggerConfiguration } from '../Trigger';
+import Trigger, { RollbackReport, TriggerConfiguration } from '../Trigger';
 import { Container, flatten } from '../../../model/container';
 
 const exec = util.promisify(child_process.exec);
@@ -44,6 +44,14 @@ class Command extends Trigger {
      * @returns {Promise<void>}
      */
     async trigger(container: Container) {
+        return this.runCommand(Command.getContainerEnvVars(container));
+    }
+
+    /**
+     * Environment variables describing a container.
+     * @param container the container
+     */
+    static getContainerEnvVars(container: Container): Record<string, string> {
         const composeProject =
             container.stack || container.labels?.['com.docker.compose.project'];
         const composeEnvVars: Record<string, string> = composeProject
@@ -52,10 +60,57 @@ class Command extends Trigger {
                   WUD_CONTAINER_COMPOSE_PROJECT: composeProject,
               }
             : {};
-        return this.runCommand({
+        return {
             container_json: JSON.stringify(container),
             ...flatten(container),
             ...composeEnvVars,
+        };
+    }
+
+    /**
+     * The command runs on rollbacks too, but only when asked to: its events
+     * default to `available` alone, so an existing command is not run on
+     * rollbacks unless EVENTS includes `rollback`.
+     */
+    supportsRollbackNotifications(): boolean {
+        return true;
+    }
+
+    getDefaultEvents(): string[] {
+        return ['available'];
+    }
+
+    /**
+     * Run the command with the rollback report details.
+     * @param rollbackReport the rollback report
+     */
+    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
+        const rollbackEnvVars: Record<string, string | undefined> = {
+            update_event: 'rollback',
+            name:
+                rollbackReport.container?.name ||
+                rollbackReport.composeFile ||
+                '',
+            rollback_json: JSON.stringify(rollbackReport),
+            rollback_scope: rollbackReport.scope,
+            rollback_status: rollbackReport.status,
+            rollback_reason: rollbackReport.reason,
+            rollback_old_image: rollbackReport.oldImageRef,
+            rollback_new_image: rollbackReport.newImageRef,
+            rollback_archive_name: rollbackReport.archiveName,
+            rollback_compose_file: rollbackReport.composeFile,
+            rollback_error_step: rollbackReport.error?.step,
+            rollback_error_message: rollbackReport.error?.message,
+        };
+        await this.runCommand({
+            ...(rollbackReport.container
+                ? Command.getContainerEnvVars(rollbackReport.container)
+                : {}),
+            ...(Object.fromEntries(
+                Object.entries(rollbackEnvVars).filter(
+                    ([, value]) => value !== undefined,
+                ),
+            ) as Record<string, string>),
         });
     }
 
