@@ -9,6 +9,26 @@ test('mask should mask with * when called with defaults', async () => {
     expect(Component.mask('abcdefgh')).toStrictEqual('a******h');
 });
 
+test('maskUrlCredentials should mask the password of URLs anywhere in a configuration', async () => {
+    expect(
+        Component.maskUrlCredentials({
+            url: 'mqtt://user:secret@broker:1883',
+            servers: ['nats://a:b@one:4222', 'nats://two:4222'],
+            nested: { url: 'https://user:hunter22@example.com/hook' },
+            plain: 'https://example.com/path?x=1',
+            text: 'not a url, user:pass@host',
+            port: 1883,
+        }),
+    ).toStrictEqual({
+        url: 'mqtt://user:s****t@broker:1883',
+        servers: ['nats://a:*@one:4222', 'nats://two:4222'],
+        nested: { url: 'https://user:h******2@example.com/hook' },
+        plain: 'https://example.com/path?x=1',
+        text: 'not a url, user:pass@host',
+        port: 1883,
+    });
+});
+
 test('mask should mask with § when called with § masking char', async () => {
     expect(Component.mask('abcdefgh', 1, '§')).toStrictEqual('a§§§§§§h');
 });
