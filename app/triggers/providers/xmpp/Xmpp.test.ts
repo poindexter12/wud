@@ -56,7 +56,7 @@ test('validateConfiguration should return validated configuration when valid', (
         ...configurationValid,
         preload: false,
         rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
-        events: ['available'],
+        events: ['available', 'rollback'],
         successtitle: 'Update SUCCESS for ${container.name}',
         successbody:
             'Container ${container.name} has been successfully updated.',

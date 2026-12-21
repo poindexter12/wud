@@ -397,8 +397,18 @@ class Trigger extends Component {
         }
     }
 
+    /**
+     * Events a trigger subscribes to when EVENTS is not set: update
+     * notifications, plus rollbacks for the triggers that report them.
+     */
+    getDefaultEvents(): string[] {
+        return this.supportsRollbackNotifications()
+            ? ['available', 'rollback']
+            : ['available'];
+    }
+
     getSubscribedEvents(container?: Container): string[] {
-        let events = this.configuration.events || ['available'];
+        let events = this.configuration.events || this.getDefaultEvents();
 
         // Surcharge par label (wud.trigger.<name>.events ou wud.trigger.events)
         if (container?.labels) {
@@ -1040,11 +1050,17 @@ class Trigger extends Component {
     }
 
     /**
-     * Whether this trigger wants to be notified for the given rollback report.
-     * By default, successful and failed rollbacks are both notified.
+     * Whether this trigger wants to be notified for the given rollback report:
+     * its events (EVENTS, or the wud.trigger.events labels of the container)
+     * must include `rollback`, and the trigger must be enabled for the
+     * container, as for the success and failure events.
      */
-    shouldNotifyRollback(_rollbackReport: RollbackReport): boolean {
-        return true;
+    shouldNotifyRollback(rollbackReport: RollbackReport): boolean {
+        const container = rollbackReport?.container;
+        if (container && !this.isTriggerEnabled(container)) {
+            return false;
+        }
+        return this.getSubscribedEvents(container).includes('rollback');
     }
 
     /**
@@ -1070,7 +1086,7 @@ class Trigger extends Component {
                     this.joi.string(),
                     this.joi.array().items(this.joi.string()),
                 )
-                .default(['available']),
+                .default(this.getDefaultEvents()),
             threshold: this.joi
                 .string()
                 .insensitive()

@@ -90,7 +90,7 @@ test('validateConfiguration should apply_default_configuration', async () => {
         ...configurationValid,
         preload: false,
         rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
-        events: ['available'],
+        events: ['available', 'rollback'],
         successtitle: 'Update SUCCESS for ${container.name}',
         successbody:
             'Container ${container.name} has been successfully updated.',
