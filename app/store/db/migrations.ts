@@ -195,8 +195,10 @@ export const migrations: Migration[] = [
         ],
     },
     {
-        id: 12,
-        name: '0012_result_roles',
+        // Fork only: applied migrations are tracked by id, so an upstream one
+        // reusing the next id would silently be skipped on this database.
+        id: 1012,
+        name: '1012_fork_result_roles',
         sql: [`ALTER TABLE container_results_history ADD COLUMN roles TEXT;`],
     },
 ];
