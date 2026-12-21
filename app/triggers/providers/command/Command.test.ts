@@ -1,6 +1,6 @@
 import { ValidationError } from 'joi';
 import Command from './Command';
-import Trigger from '../Trigger';
+import Trigger, { RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
 
 const command = new Command();
@@ -279,4 +279,100 @@ test('should not inject compose_project env vars when container is not part of a
     expect(logInfoSpy).toHaveBeenCalledWith(
         expect.stringContaining('proj=unset,wud_proj=unset'),
     );
+});
+
+describe('rollback', () => {
+    const rollbackReport = {
+        scope: 'container',
+        status: 'succeeded',
+        reason: 'unhealthy',
+        oldImageRef: 'test/web:1.0.0',
+        newImageRef: 'test/web:2.0.0',
+        container: {
+            id: '123',
+            name: 'web',
+            stack: 'homelab',
+            image: { tag: { value: '1.0.0' } },
+        },
+    } as unknown as RollbackReport;
+
+    test('should support rollback notifications', () => {
+        expect(new Command().supportsRollbackNotifications()).toBe(true);
+    });
+
+    test('should not run on rollbacks unless its events include rollback', async () => {
+        const cmd = new Command();
+        await cmd.register('trigger', 'command', 'test', {
+            cmd: 'echo test',
+            auto: false,
+        });
+        expect(cmd.configuration.events).toEqual(['available']);
+        expect(cmd.shouldNotifyRollback(rollbackReport)).toBe(false);
+
+        const subscribed = new Command();
+        await subscribed.register('trigger', 'command', 'test', {
+            cmd: 'echo test',
+            auto: false,
+            events: 'available,rollback',
+        });
+        expect(subscribed.shouldNotifyRollback(rollbackReport)).toBe(true);
+    });
+
+    test('triggerRollback should run the command with the rollback report', async () => {
+        const cmd = new Command();
+        await cmd.register('trigger', 'command', 'test', {
+            cmd: 'echo "event=$update_event name=$name status=$rollback_status reason=$rollback_reason old=$rollback_old_image new=$rollback_new_image tag=$image_tag_value proj=$compose_project"; echo "$rollback_json"; echo "$container_json"',
+            auto: false,
+            events: 'rollback',
+        });
+        const logInfoSpy = jest.spyOn(cmd.log, 'info');
+
+        await cmd.triggerRollback(rollbackReport);
+
+        const stdout = logInfoSpy.mock.calls.map(([line]) => line).join('\n');
+        expect(stdout).toContain(
+            'event=rollback name=web status=succeeded reason=unhealthy old=test/web:1.0.0 new=test/web:2.0.0 tag=1.0.0 proj=homelab',
+        );
+        expect(stdout).toContain(JSON.stringify(rollbackReport));
+        expect(stdout).toContain(JSON.stringify(rollbackReport.container));
+    });
+
+    test('triggerRollback should run for a project rollback without a container', async () => {
+        const cmd = new Command();
+        await cmd.register('trigger', 'command', 'test', {
+            cmd: 'echo "name=$name scope=$rollback_scope status=$rollback_status step=$rollback_error_step file=$rollback_compose_file"',
+            auto: false,
+            events: 'rollback',
+        });
+        const logInfoSpy = jest.spyOn(cmd.log, 'info');
+
+        await cmd.triggerRollback({
+            scope: 'project',
+            status: 'failed',
+            composeFile: '/stack/compose.yml',
+            error: { step: 'S3', message: 'rename failed' },
+        } as RollbackReport);
+
+        expect(logInfoSpy).toHaveBeenCalledWith(
+            expect.stringContaining(
+                'name=/stack/compose.yml scope=project status=failed step=S3 file=/stack/compose.yml',
+            ),
+        );
+    });
+
+    test('triggerRollback should log a failing command as an execution error', async () => {
+        const cmd = new Command();
+        await cmd.register('trigger', 'command', 'test', {
+            cmd: 'exit 3',
+            auto: false,
+            events: 'rollback',
+        });
+        const logWarnSpy = jest.spyOn(cmd.log, 'warn');
+
+        await cmd.triggerRollback(rollbackReport);
+
+        expect(logWarnSpy).toHaveBeenCalledWith(
+            expect.stringContaining('execution error'),
+        );
+    });
 });

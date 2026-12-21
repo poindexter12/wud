@@ -15,6 +15,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [WATCHER] Add `wud.version.source=tag:semver` to identify versions by matching image digests to stable SemVer tags
 - 🐛 [API] Apply the trigger threshold and the container's trigger include/exclude/enabled labels when a trigger is run by hand on a container (single and batch), and refuse the run with 400 instead of bypassing them
 - 🐛 [TRIGGER] Send rollback notifications only from the triggers whose `EVENTS` include `rollback` (the default for notification triggers) and that are enabled for the container, instead of from every notification trigger
+- 🚀 [TRIGGER] Run the Command trigger on rollbacks when its `EVENTS` include `rollback`, with the rollback report as environment variables (`rollback_status`, `rollback_reason`, `rollback_old_image`, `rollback_new_image`, `rollback_json`...)
 - 🐛 [CORE] Report `unknown` for digest updates that change only the fourth version component and prevent the UI from showing an explicit `unknown` as a rebuild
 - 🐛 [REGISTRY] Keep direct manifest digests and config metadata tied to the same response bytes.
 - 🐛 [TRIGGER] Automatically remove the `wud-self-update` helper container after a successful self-update and prune the superseded WUD image when `prune` is enabled (fixes #1671)
