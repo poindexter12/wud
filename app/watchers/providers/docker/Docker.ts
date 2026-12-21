@@ -41,6 +41,7 @@ import {
 import {
     getContainerTagFilters,
     getTagCandidates,
+    hasMissingRoleResult,
     removeExcludedTagResults,
     resolveContainerTagFilters,
     type ContainerTagRules,
@@ -939,7 +940,15 @@ export class Docker extends Watcher {
         for (const container of storedContainers) {
             if (
                 container.watcher === this.name &&
-                this.usesCentralTagFilters(container) &&
+                (this.usesCentralTagFilters(container) ||
+                    // e.g. a row written by a WUD without role results
+                    hasMissingRoleResult(
+                        container,
+                        getContainerTagFilters(
+                            this.configuration.containertags,
+                            container.name,
+                        ),
+                    )) &&
                 this.refreshStoredTagFilters(container, container.labels, true)
             ) {
                 storeContainer.updateContainer(container);
@@ -3390,7 +3399,12 @@ export class Docker extends Watcher {
                 }
 
                 if (
-                    (configuredFilters || hadCentralTagFilters) &&
+                    (configuredFilters ||
+                        hadCentralTagFilters ||
+                        hasMissingRoleResult(
+                            containerInStore,
+                            configuredFilters,
+                        )) &&
                     removeExcludedTagResults(
                         containerInStore,
                         this.log,

@@ -5,6 +5,7 @@ import * as registry from '../../../registry';
 import * as store from '../../../store/container';
 import { closeDatabase, initDatabase } from '../../../store/db';
 import * as event from '../../../event';
+import Trigger from '../../../triggers/providers/Trigger';
 
 jest.mock('../../../registry');
 jest.mock('../../../event');
@@ -193,6 +194,63 @@ describe('Docker tag filter state (SQLite)', () => {
                 });
             },
         );
+
+        test.each([
+            ['labels', { 'wud.update.tag.include': withinMajor }, {}],
+            [
+                'central settings',
+                {},
+                {
+                    containertags: {
+                        postgres: { update: { taginclude: withinMajor } },
+                    },
+                },
+            ],
+        ])(
+            'a stored result without role results can be installed by hand before the next lookup (%s)',
+            async (_source, labels, configuration) => {
+                // Row written by a WUD without role results (e.g. 9.11.0)
+                store.insertContainer({
+                    ...container,
+                    labels,
+                    result: { tag: '17.4' },
+                });
+                await register(configuration);
+
+                const stored = store.getContainer(containerId)!;
+                const trigger = Object.assign(new Trigger(), {
+                    type: 'docker',
+                    name: 'local',
+                    configuration: { threshold: 'all', includebydefault: true },
+                });
+                const roleContainer = trigger.getRoleContainer(stored);
+                expect(roleContainer.updateAvailable).toBe(true);
+                expect(roleContainer.result?.tag).toBe('17.4');
+                expect(
+                    trigger.getManualRunRefusal(roleContainer),
+                ).toBeUndefined();
+            },
+        );
+
+        test('a stored result its role filters refuse is not installed by hand before the next lookup', async () => {
+            store.insertContainer({
+                ...container,
+                labels: { 'wud.update.tag.include': withinMajor },
+                result: { tag: '18.1' },
+            });
+            await register({});
+
+            const stored = store.getContainer(containerId)!;
+            expect(stored.result?.roles?.update?.tag).toBe('17.2');
+            const trigger = Object.assign(new Trigger(), {
+                type: 'docker',
+                name: 'local',
+                configuration: { threshold: 'all', includebydefault: true },
+            });
+            expect(trigger.getRoleContainer(stored).updateAvailable).toBe(
+                false,
+            );
+        });
 
         test('central settings apply to a stored result before the next lookup', async () => {
             store.insertContainer({ ...container, result: { tag: '18.1' } });
