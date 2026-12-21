@@ -368,7 +368,7 @@ paths:
             tags:
                 - Containers
             summary: Run a trigger once for a batch of containers
-            description: Runs the trigger a single time with all the given containers that have a pending, non-snoozed update. Batch-capable triggers such as dockercompose rewrite and recreate each compose stack only once. Triggers without batch support (`supportsBatch` is false, e.g. mqtt) are rejected with 400.
+            description: Runs the trigger a single time with all the given containers that pass the same checks as an automatic run (a pending, non-snoozed update that reaches the trigger threshold, with the trigger enabled for the container); the others are skipped. Batch-capable triggers such as dockercompose rewrite and recreate each compose stack only once. Triggers without batch support (`supportsBatch` is false, e.g. mqtt) are rejected with 400.
             operationId: runTriggerForContainers
             parameters:
                 - in: path
@@ -410,7 +410,7 @@ paths:
                 '200':
                     description: OK
                 '400':
-                    description: Bad Request (invalid body, trigger without batch support, or no container with a pending update)
+                    description: Bad Request (invalid body, trigger without batch support, or no container passing the trigger checks)
                     content:
                         application/json:
                             schema:
@@ -588,6 +588,7 @@ paths:
             tags:
                 - Containers
             summary: Run a specific trigger on a container
+            description: Runs the trigger only if the container passes the same checks as an automatic run, a pending update that reaches the trigger threshold and the trigger being enabled for the container (`wud.trigger.include`, `wud.trigger.exclude`, `wud.trigger.<type>.<name>.enabled`, `ondigest`); otherwise it is refused with 400. `overrideCooldown` lifts the cool-down and nothing else.
             operationId: runTriggerForContainer
             parameters:
                 - in: path
@@ -624,6 +625,12 @@ paths:
             responses:
                 '200':
                     description: OK
+                '400':
+                    description: Bad Request (the container does not pass the trigger checks)
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
                 '404':
                     description: Not Found
                 '500':
