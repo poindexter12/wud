@@ -1679,6 +1679,25 @@ export class Docker extends Watcher {
     }
 
     /**
+     * Delete a container this watcher does not watch, unless it belongs to
+     * another one: watchers on the same host see each other's containers.
+     */
+    private async pruneUnwatchedContainerFromStore(
+        containerId: string,
+    ): Promise<void> {
+        const owner = storeContainer.getContainer(containerId)?.watcher;
+        if (
+            owner &&
+            owner !== this.name &&
+            registry.isWatcherConfigured(owner)
+        ) {
+            this.forgetTagPolicy(containerId);
+            return;
+        }
+        await this.pruneContainerFromStore(containerId);
+    }
+
+    /**
      * Reconcile a single container by ID without triggering a full engine sweep.
      * @param containerId The current/new container ID
      * @param options Reconcile options including superseded oldContainerId
@@ -1780,7 +1799,7 @@ export class Docker extends Watcher {
         );
 
         if (!toWatch) {
-            await this.pruneContainerFromStore(containerId);
+            await this.pruneUnwatchedContainerFromStore(containerId);
             return undefined;
         }
 

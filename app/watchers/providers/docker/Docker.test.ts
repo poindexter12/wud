@@ -7450,6 +7450,61 @@ describe('Docker Watcher', () => {
                 );
             });
 
+            test.each([
+                ['keep', 'a configured watcher', true],
+                ['prune', 'a watcher that is no longer configured', false],
+            ])(
+                'reconcileContainer should %s an unwatched container of %s',
+                async (_action, _owner, configured) => {
+                    await docker.register('watcher', 'docker', 'test', {});
+                    registry.isWatcherConfigured.mockReturnValue(configured);
+                    storeContainer.getContainer.mockReturnValue({
+                        id: 'other-id',
+                        watcher: 'other',
+                    } as any);
+                    mockImage.inspect.mockResolvedValue({
+                        Id: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+                        Config: { Labels: {} },
+                    });
+                    mockContainer.inspect.mockResolvedValue({
+                        Id: 'other-id',
+                        Name: '/other-app',
+                        Image: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+                        Config: { Labels: { 'wud.watch': 'false' } },
+                    });
+
+                    expect(
+                        await docker.reconcileContainer('other-id'),
+                    ).toBeUndefined();
+
+                    expect(registry.isWatcherConfigured).toHaveBeenCalledWith(
+                        'other',
+                    );
+                    expect(
+                        storeContainer.deleteContainer,
+                    ).toHaveBeenCalledTimes(configured ? 0 : 1);
+                },
+            );
+
+            test('onDockerEvent destroy should prune the container of another watcher', async () => {
+                await docker.register('watcher', 'docker', 'test', {});
+                registry.isWatcherConfigured.mockReturnValue(true);
+                storeContainer.getContainer.mockReturnValue({
+                    id: 'other-id',
+                    watcher: 'other',
+                } as any);
+
+                await docker.onDockerEvent(
+                    Buffer.from(
+                        JSON.stringify({ Action: 'destroy', id: 'other-id' }),
+                    ),
+                );
+
+                expect(storeContainer.deleteContainer).toHaveBeenCalledWith(
+                    'other-id',
+                );
+            });
+
             test('reconcileContainer should successfully check container and update prometheus gauge', async () => {
                 await docker.register('watcher', 'docker', 'test', {});
                 mockContainer.inspect.mockResolvedValue({
