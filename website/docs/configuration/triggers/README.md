@@ -188,6 +188,8 @@ In addition to provider-specific settings, all triggers support the following co
 
 The threshold is compared with the newest version matching the tag filters of the container. To keep applying minor and patch versions while a new major is available, see [Different Filters for Notifications and Updates](../watchers/labels.md#different-filters-for-notifications-and-updates).
 
+The threshold also applies when a trigger is run by hand from the UI or the API, together with the container's `wud.trigger.include`, `wud.trigger.exclude` and `wud.trigger.<type>.<name>.enabled` labels and, for an update trigger, the `wud.update.tag.*` filters. A run that does not pass them is refused with a `400` response; `overrideCooldown` only lifts the cool-down.
+
 :::tip[SemVer Evaluation for Digest Updates]
 WUD compares versions from OCI metadata (`org.opencontainers.image.version`) or a configured [image version source](../watchers/labels.md#image-version-source). A digest change counts as a `rebuild` when both versions are equal under SemVer. It passes the `all`, `major`, `minor` and `patch` thresholds and fails the `*-only` thresholds.
 

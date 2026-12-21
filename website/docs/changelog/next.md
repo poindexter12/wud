@@ -11,4 +11,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 - 🚀 [WATCHER] Add `wud.notify.tag.*` and `wud.update.tag.*` labels (and `notify` / `update` in `CONTAINERTAGS`) to follow different tags for notifications and updates, e.g. report new majors while updating within the current one
 
+- 🐛 [API] Apply the trigger threshold and the container's trigger include/exclude/enabled labels when a trigger is run by hand on a container (single and batch), and refuse the run with 400 instead of bypassing them
 - 🐛 [WATCHER] Keep the stored containers of the other watchers of the same Docker host, so that their updates are not reported again after a restart
