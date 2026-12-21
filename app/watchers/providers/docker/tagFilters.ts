@@ -72,6 +72,24 @@ export function removeExcludedTagResults(
     return defaultChanged || rolesChanged;
 }
 
+/**
+ * Whether a role with tag filters has no result yet, e.g. in a row written
+ * by a WUD without role results.
+ */
+export function hasMissingRoleResult(
+    container: Container,
+    rules?: RoleTagRules,
+): boolean {
+    return (
+        Boolean(container.result && container.image) &&
+        TAG_ROLES.some(
+            (role) =>
+                getRoleLookupContainer(container, role, rules) !== undefined &&
+                !container.result?.roles?.[role]?.tag,
+        )
+    );
+}
+
 function removeExcludedRoleResults(
     container: Container,
     log: Logger,
@@ -86,21 +104,38 @@ function removeExcludedRoleResults(
     for (const role of TAG_ROLES) {
         const roleContainer = getRoleLookupContainer(container, role, rules);
         const tag = roles[role]?.tag;
+        const isAllowed = (candidate: string) =>
+            candidate === baseline ||
+            getTagCandidates(
+                getLookupContainer(roleContainer!),
+                [candidate],
+                log,
+                false,
+            ).length > 0;
         if (!roleContainer) {
             if (roles[role]) {
                 delete roles[role];
                 changed = true;
             }
-        } else if (
-            !tag ||
-            (tag !== baseline &&
-                getTagCandidates(
-                    getLookupContainer(roleContainer),
-                    [tag],
-                    log,
-                    false,
-                ).length === 0)
-        ) {
+        } else if (!tag) {
+            // Not looked up yet (e.g. a row written without role results):
+            // the default result stands for the role when its filters allow
+            // it, otherwise the role has no update until its lookup
+            const {
+                // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                candidates,
+                // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                hook,
+                // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                roles: _roles,
+                ...defaultResult
+            } = container.result;
+            roles[role] =
+                defaultResult.tag && isAllowed(defaultResult.tag)
+                    ? defaultResult
+                    : { tag: baseline };
+            changed = true;
+        } else if (!isAllowed(tag)) {
             // Keep an entry: without one, the role would follow the default result
             roles[role] = { tag: baseline };
             changed = true;
