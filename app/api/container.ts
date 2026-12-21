@@ -166,6 +166,28 @@ export async function getContainerTriggers(req, res) {
 }
 
 /**
+ * Why a trigger must not run by hand for a container, or undefined.
+ * Fails closed for a trigger that cannot tell.
+ */
+function getManualRunRefusal(
+    trigger,
+    container: Container,
+    storedContainer: Container = container,
+) {
+    if (typeof trigger.getManualRunRefusal !== 'function') {
+        return `Trigger ${trigger.getId?.() ?? ''} cannot be run manually`;
+    }
+    if (
+        container !== storedContainer &&
+        storedContainer.updateAvailable &&
+        !container.updateAvailable
+    ) {
+        return `The update of container ${container.name} does not match its wud.${trigger.getTagRole?.()}.tag.* filters`;
+    }
+    return trigger.getManualRunRefusal(container);
+}
+
+/**
  * Run trigger for a specific container.
  * @param {*} req
  * @param {*} res
@@ -186,10 +208,26 @@ export async function runTriggerForContainer(req, res) {
                 if (overrideCooldown) {
                     containerToTrigger.overrideCooldown = true;
                 }
-                await triggerToRun.trigger(
+                // Check and run on the result of the trigger's role
+                const roleContainer =
                     triggerToRun.getRoleContainer?.(containerToTrigger) ??
-                        containerToTrigger,
+                    containerToTrigger;
+                const refusal = getManualRunRefusal(
+                    triggerToRun,
+                    roleContainer,
+                    containerToTrigger,
                 );
+                if (refusal) {
+                    log.info(
+                        `Trigger run refused (type=${triggerType}, name=${triggerName}, container=${containerToTrigger.name}) (${refusal})`,
+                    );
+                    res.status(400).json({
+                        error: 'Bad Request',
+                        message: refusal,
+                    });
+                    return;
+                }
+                await triggerToRun.trigger(roleContainer);
                 log.info(
                     `Trigger executed with success (type=${triggerType}, name=${triggerName}, container=${JSON.stringify(containerToTrigger)})`,
                 );
@@ -298,24 +336,32 @@ export async function runTriggerForContainers(req, res) {
         });
     }
 
-    // Notification triggers do not filter on their own: only hand over
-    // containers with a pending, non-snoozed update.
-    const roleContainers = containers.map(
-        (container) => triggerToRun.getRoleContainer?.(container) ?? container,
-    );
-    const containersToTrigger = roleContainers.filter((container) => {
-        if (!container.updateAvailable || container.isSnoozed) {
+    // Apply the same checks as a container report (pending update,
+    // threshold, ondigest, trigger enabled for the container) to the result
+    // of the trigger's role: only hand over the containers that pass them.
+    const refusals: string[] = [];
+    const containersToTrigger: Container[] = [];
+    containers.forEach((container) => {
+        const roleContainer =
+            triggerToRun.getRoleContainer?.(container) ?? container;
+        const refusal = getManualRunRefusal(
+            triggerToRun,
+            roleContainer,
+            container,
+        );
+        if (refusal) {
             log.info(
-                `Container ${container.name} has no pending update => skipped from batch (type=${triggerType}, name=${triggerName})`,
+                `${refusal} => skipped from batch (type=${triggerType}, name=${triggerName})`,
             );
-            return false;
+            refusals.push(refusal);
+        } else {
+            containersToTrigger.push(roleContainer);
         }
-        return true;
     });
     if (containersToTrigger.length === 0) {
         res.status(400).json({
             error: 'Bad Request',
-            message: 'None of the containers has a pending update',
+            message: `None of the containers can run this trigger (${refusals.join('; ')})`,
         });
         return;
     }

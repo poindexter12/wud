@@ -672,6 +672,35 @@ class Trigger extends Component {
     }
 
     /**
+     * Explain why the trigger must not run when asked to by hand (API, web
+     * UI). A manual run applies the same checks as a container report: a
+     * pending update, the trigger threshold, ondigest, and the trigger being
+     * enabled for the container. The cool-down is the only one a caller may
+     * lift, through container.overrideCooldown, which updateAvailable honors.
+     * @param container the container to run the trigger for
+     * @returns the reason the run is refused, or undefined when it may run
+     */
+    getManualRunRefusal(container: Container): string | undefined {
+        if (container.error !== undefined) {
+            return `Container ${container.name} is in error`;
+        }
+        if (!container.updateAvailable || container.isSnoozed) {
+            return `Container ${container.name} has no pending update`;
+        }
+        const threshold = (this.configuration.threshold || 'all').toLowerCase();
+        if (!Trigger.isThresholdReached(container, threshold)) {
+            return `The ${container.updateKind?.semverDiff} update of container ${container.name} does not reach the trigger threshold (${threshold})`;
+        }
+        if (!this.isDigestAllowed(container)) {
+            return `Digest updates are disabled for container ${container.name}`;
+        }
+        if (!this.isTriggerEnabled(container)) {
+            return `Trigger is not enabled for container ${container.name}`;
+        }
+        return undefined;
+    }
+
+    /**
      * Check if a container matches this trigger's conditions (threshold, inclusion/exclusion, digest).
      */
     isTriggerContainerMatch(container: Container): boolean {

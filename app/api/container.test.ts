@@ -5,6 +5,7 @@ import * as storeContainer from '../store/container';
 import * as registry from '../registry';
 import * as configuration from '../configuration';
 import * as event from '../event';
+import Trigger from '../triggers/providers/Trigger';
 
 jest.mock('../store/container', () => ({
     getContainer: jest.fn(),
@@ -28,6 +29,16 @@ jest.mock('../configuration', () => ({
 jest.mock('../event', () => ({
     emitContainerReports: jest.fn(),
 }));
+
+// A real trigger, so that a manual run goes through its checks
+function manualTrigger(type, name, props) {
+    return Object.assign(new Trigger(), {
+        type,
+        name,
+        configuration: { threshold: 'all', includebydefault: true },
+        ...props,
+    });
+}
 
 function createTrigger(type, name, configuration) {
     return {
@@ -272,19 +283,25 @@ describe('API Container', () => {
         const mockTrigger = jest.fn().mockResolvedValue(true);
         (storeContainer.getContainer as jest.Mock).mockReturnValue({
             id: 'container1',
+            updateAvailable: true,
         });
         (registry.getState as jest.Mock).mockReturnValue({
             trigger: {
-                'mock.test': { trigger: mockTrigger },
+                'mock.test': manualTrigger('mock', 'test', {
+                    trigger: mockTrigger,
+                }),
             },
         });
 
         const res = await request(app).post('/container1/triggers/mock/test');
         expect(res.status).toBe(200);
-        expect(mockTrigger).toHaveBeenCalledWith({ id: 'container1' });
+        expect(mockTrigger).toHaveBeenCalledWith({
+            id: 'container1',
+            updateAvailable: true,
+        });
     });
 
-    test('should return 200 when running trigger on a container with no update available', async () => {
+    test('should return 400 when running trigger on a container with no update available', async () => {
         const mockTrigger = jest.fn().mockResolvedValue(undefined);
         (storeContainer.getContainer as jest.Mock).mockReturnValue({
             id: 'container1',
@@ -293,19 +310,17 @@ describe('API Container', () => {
         });
         (registry.getState as jest.Mock).mockReturnValue({
             trigger: {
-                'dockercompose.test': { trigger: mockTrigger },
+                'dockercompose.test': manualTrigger('dockercompose', 'test', {
+                    trigger: mockTrigger,
+                }),
             },
         });
 
         const res = await request(app).post(
             '/container1/triggers/dockercompose/test',
         );
-        expect(res.status).toBe(200);
-        expect(mockTrigger).toHaveBeenCalledWith({
-            id: 'container1',
-            updateAvailable: false,
-            updateKind: { kind: 'unknown' },
-        });
+        expect(res.status).toBe(400);
+        expect(mockTrigger).not.toHaveBeenCalled();
     });
 
     test('should set overrideCooldown=true on container when running trigger with overrideCooldown query parameter', async () => {
@@ -314,13 +329,18 @@ describe('API Container', () => {
             id: 'container1',
             isCoolingDown: true,
             overrideCooldown: false,
+            get updateAvailable() {
+                return this.overrideCooldown;
+            },
         };
         (storeContainer.getContainer as jest.Mock).mockReturnValue(
             containerObj,
         );
         (registry.getState as jest.Mock).mockReturnValue({
             trigger: {
-                'mock.test': { trigger: mockTrigger },
+                'mock.test': manualTrigger('mock', 'test', {
+                    trigger: mockTrigger,
+                }),
             },
         });
 
@@ -343,13 +363,18 @@ describe('API Container', () => {
             id: 'container1',
             isCoolingDown: true,
             overrideCooldown: false,
+            get updateAvailable() {
+                return this.overrideCooldown;
+            },
         };
         (storeContainer.getContainer as jest.Mock).mockReturnValue(
             containerObj,
         );
         (registry.getState as jest.Mock).mockReturnValue({
             trigger: {
-                'mock.test': { trigger: mockTrigger },
+                'mock.test': manualTrigger('mock', 'test', {
+                    trigger: mockTrigger,
+                }),
             },
         });
 
@@ -366,24 +391,30 @@ describe('API Container', () => {
         );
     });
 
-    test('should not set overrideCooldown when running trigger without overrideCooldown parameter', async () => {
+    test('should not set overrideCooldown nor run a cooling-down container without overrideCooldown parameter', async () => {
         const mockTrigger = jest.fn().mockResolvedValue(true);
         const containerObj = {
             id: 'container1',
             isCoolingDown: true,
+            get updateAvailable() {
+                return Boolean(this.overrideCooldown);
+            },
         };
         (storeContainer.getContainer as jest.Mock).mockReturnValue(
             containerObj,
         );
         (registry.getState as jest.Mock).mockReturnValue({
             trigger: {
-                'mock.test': { trigger: mockTrigger },
+                'mock.test': manualTrigger('mock', 'test', {
+                    trigger: mockTrigger,
+                }),
             },
         });
 
         const res = await request(app).post('/container1/triggers/mock/test');
-        expect(res.status).toBe(200);
+        expect(res.status).toBe(400);
         expect(containerObj).not.toHaveProperty('overrideCooldown', true);
+        expect(mockTrigger).not.toHaveBeenCalled();
     });
 
     test('should return 500 if running trigger fails', async () => {
@@ -392,10 +423,13 @@ describe('API Container', () => {
             .mockRejectedValue(new Error('fail trigger'));
         (storeContainer.getContainer as jest.Mock).mockReturnValue({
             id: 'container1',
+            updateAvailable: true,
         });
         (registry.getState as jest.Mock).mockReturnValue({
             trigger: {
-                'mock.test': { trigger: mockTrigger },
+                'mock.test': manualTrigger('mock', 'test', {
+                    trigger: mockTrigger,
+                }),
             },
         });
 
@@ -662,12 +696,190 @@ describe('API Container', () => {
         });
     });
 
+    describe('runTriggerForContainer checks', () => {
+        let dockerTrigger: Trigger;
+        let triggerMock: jest.Mock;
+
+        // A tag update from 1.0.0 to 2.0.0, a major one
+        const majorUpdate = (extra: Record<string, unknown> = {}) => ({
+            id: 'container1',
+            name: 'app',
+            updateAvailable: true,
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.0.0',
+                remoteValue: '2.0.0',
+                semverDiff: 'major',
+            },
+            ...extra,
+        });
+
+        const run = (query = '') =>
+            request(app).post(`/container1/triggers/docker/local${query}`);
+
+        beforeEach(() => {
+            dockerTrigger = new Trigger();
+            dockerTrigger.type = 'docker';
+            dockerTrigger.name = 'local';
+            dockerTrigger.configuration = {
+                threshold: 'all',
+                includebydefault: true,
+                ondigest: true,
+            };
+            triggerMock = jest.fn().mockResolvedValue(undefined);
+            dockerTrigger.trigger = triggerMock;
+            (registry.getState as jest.Mock).mockReturnValue({
+                trigger: { 'docker.local': dockerTrigger },
+            });
+        });
+
+        test('should run the trigger when every check passes', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate(),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(200);
+            expect(triggerMock).toHaveBeenCalledTimes(1);
+        });
+
+        test('should refuse an update that does not reach the trigger threshold', async () => {
+            dockerTrigger.configuration.threshold = 'minor';
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate(),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(res.body.message).toContain('threshold');
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should refuse when the trigger is disabled for the container by label', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate({
+                    labels: { 'wud.trigger.docker.local.enabled': 'false' },
+                }),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(res.body.message).toContain('not enabled');
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should refuse when the container excludes the trigger', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate({ triggerExclude: 'docker.local' }),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should refuse an opt-in trigger the container does not include', async () => {
+            dockerTrigger.configuration.includebydefault = false;
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate(),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should refuse when the include threshold of the container is not reached', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate({ triggerInclude: 'docker.local:minor' }),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should refuse a digest update when ondigest is disabled', async () => {
+            dockerTrigger.configuration.ondigest = false;
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate({ updateKind: { kind: 'digest' } }),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should refuse a container in error', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate({ error: { message: 'registry unreachable' } }),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should refuse a container with no pending update', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                majorUpdate({ updateAvailable: false }),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(res.body.message).toContain('no pending update');
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        // Mirrors model/container.ts: updateAvailable is a getter that
+        // returns false while cooling down unless overrideCooldown is set
+        const coolingContainer = () => ({
+            ...majorUpdate(),
+            isCoolingDown: true,
+            get updateAvailable() {
+                return Boolean(this.overrideCooldown);
+            },
+        });
+
+        test('should refuse a container cooling down without overrideCooldown', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                coolingContainer(),
+            );
+
+            const res = await run();
+            expect(res.status).toBe(400);
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+
+        test('should let overrideCooldown bypass the cooldown only', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                coolingContainer(),
+            );
+
+            const res = await run('?overrideCooldown=true');
+            expect(res.status).toBe(200);
+            expect(triggerMock).toHaveBeenCalledTimes(1);
+        });
+
+        test('should not let overrideCooldown bypass the threshold', async () => {
+            dockerTrigger.configuration.threshold = 'minor';
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                coolingContainer(),
+            );
+
+            const res = await run('?overrideCooldown=true');
+            expect(res.status).toBe(400);
+            expect(triggerMock).not.toHaveBeenCalled();
+        });
+    });
+
     describe('runTriggerForContainers (batch)', () => {
         let containers;
-        const batchTrigger = (triggerBatch) => ({
-            triggerBatch,
-            supportsBatch: () => true,
-        });
+        const batchTrigger = (triggerBatch) =>
+            manualTrigger('dockercompose', 'main', {
+                triggerBatch,
+                supportsBatch: () => true,
+            });
 
         beforeEach(() => {
             // Fresh objects per test: the handler mutates them (overrideCooldown)
@@ -714,15 +926,17 @@ describe('API Container', () => {
             const trigger = jest.fn().mockResolvedValue(undefined);
             (registry.getState as jest.Mock).mockReturnValue({
                 trigger: {
-                    'dockercompose.main': {
-                        ...batchTrigger(triggerBatch),
-                        trigger,
-                        getRoleContainer: (container) => ({
-                            ...container,
-                            updateAvailable: container.id === 'container1',
-                            role: 'update',
-                        }),
-                    },
+                    'dockercompose.main': Object.assign(
+                        batchTrigger(triggerBatch),
+                        {
+                            trigger,
+                            getRoleContainer: (container) => ({
+                                ...container,
+                                updateAvailable: container.id === 'container1',
+                                role: 'update',
+                            }),
+                        },
+                    ),
                 },
             });
             const expected = expect.objectContaining({
@@ -740,6 +954,40 @@ describe('API Container', () => {
                 .post('/container1/triggers/dockercompose/main')
                 .expect(200);
             expect(trigger).toHaveBeenCalledWith(expected);
+        });
+
+        test('should refuse an update its role filters reject, with the reason', async () => {
+            const triggerBatch = jest.fn().mockResolvedValue(undefined);
+            const trigger = jest.fn().mockResolvedValue(undefined);
+            (registry.getState as jest.Mock).mockReturnValue({
+                trigger: {
+                    'dockercompose.main': Object.assign(
+                        batchTrigger(triggerBatch),
+                        {
+                            trigger,
+                            getTagRole: () => 'update',
+                            getRoleContainer: (container) => ({
+                                ...container,
+                                updateAvailable: false,
+                            }),
+                        },
+                    ),
+                },
+            });
+
+            const single = await request(app).post(
+                '/container2/triggers/dockercompose/main',
+            );
+            expect(single.status).toBe(400);
+            expect(single.body.message).toBe(
+                'The update of container db does not match its wud.update.tag.* filters',
+            );
+            const batch = await request(app)
+                .post('/triggers/dockercompose/main')
+                .send({ containers: ['container2'] });
+            expect(batch.status).toBe(400);
+            expect(trigger).not.toHaveBeenCalled();
+            expect(triggerBatch).not.toHaveBeenCalled();
         });
 
         test('should run triggerBatch once with all containers', async () => {
@@ -803,8 +1051,61 @@ describe('API Container', () => {
 
             expect(res.status).toBe(400);
             expect(res.body.message).toBe(
-                'None of the containers has a pending update',
+                'None of the containers can run this trigger (Container cache has no pending update; Container proxy has no pending update)',
             );
+            expect(triggerBatch).not.toHaveBeenCalled();
+        });
+
+        test('should skip containers that do not pass the trigger checks', async () => {
+            const triggerBatch = jest.fn().mockResolvedValue(undefined);
+            const trigger = batchTrigger(triggerBatch);
+            trigger.configuration.threshold = 'minor';
+            containers.container1.updateKind = {
+                kind: 'tag',
+                semverDiff: 'minor',
+            };
+            containers.container2.updateKind = {
+                kind: 'tag',
+                semverDiff: 'major',
+            };
+            containers.excluding = {
+                id: 'excluding',
+                name: 'web',
+                updateAvailable: true,
+                labels: { 'wud.trigger.dockercompose.main.enabled': 'false' },
+            };
+            (registry.getState as jest.Mock).mockReturnValue({
+                trigger: { 'dockercompose.main': trigger },
+            });
+
+            const res = await request(app)
+                .post('/triggers/dockercompose/main')
+                .send({
+                    containers: ['container1', 'container2', 'excluding'],
+                });
+
+            expect(res.status).toBe(200);
+            expect(triggerBatch).toHaveBeenCalledWith([containers.container1]);
+        });
+
+        test('should return 400 when no container passes the trigger checks', async () => {
+            const triggerBatch = jest.fn().mockResolvedValue(undefined);
+            const trigger = batchTrigger(triggerBatch);
+            trigger.configuration.threshold = 'minor';
+            containers.container2.updateKind = {
+                kind: 'tag',
+                semverDiff: 'major',
+            };
+            (registry.getState as jest.Mock).mockReturnValue({
+                trigger: { 'dockercompose.main': trigger },
+            });
+
+            const res = await request(app)
+                .post('/triggers/dockercompose/main')
+                .send({ containers: ['container2'] });
+
+            expect(res.status).toBe(400);
+            expect(res.body.message).toContain('threshold (minor)');
             expect(triggerBatch).not.toHaveBeenCalled();
         });
 
@@ -888,7 +1189,7 @@ describe('API Container', () => {
 
             expect(res.status).toBe(400);
             expect(res.body.message).toBe(
-                'None of the containers has a pending update',
+                'None of the containers can run this trigger (Container worker has no pending update)',
             );
             expect(triggerBatch).not.toHaveBeenCalled();
         });
