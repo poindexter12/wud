@@ -395,6 +395,23 @@ test('registerWatchers should register multi-provider watchers (docker, kubernet
     ]);
 });
 
+test('isWatcherConfigured should find watchers in both configuration formats', () => {
+    mockGetWatcherConfigurations.mockReturnValue({
+        LOCAL: {},
+        docker: { Remote: {} },
+    });
+    expect(registry.isWatcherConfigured('local')).toBe(true);
+    expect(registry.isWatcherConfigured('remote')).toBe(true);
+    expect(registry.isWatcherConfigured('docker')).toBe(false);
+    expect(registry.isWatcherConfigured('removed')).toBe(false);
+});
+
+test('isWatcherConfigured should know the default watcher', () => {
+    mockGetWatcherConfigurations.mockReturnValue({});
+    expect(registry.isWatcherConfigured('local')).toBe(true);
+    expect(registry.isWatcherConfigured('removed')).toBe(false);
+});
+
 test('registerWatchers should register local docker watcher by default', async () => {
     await registry.testable_registerWatchers();
     expect(Object.keys(registry.getState().watcher)).toEqual(['docker.local']);
