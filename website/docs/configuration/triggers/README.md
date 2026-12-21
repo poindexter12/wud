@@ -59,9 +59,9 @@ In addition to provider-specific settings, all triggers support the following co
     name="WUD_TRIGGER_{trigger_type}_{trigger_name}_EVENTS"
     required={false}
     type="string"
-    defaultValue="available"
+    defaultValue="available,rollback (available for triggers without rollback notifications)"
     supported="Comma-separated string of `available`, `pre`, `success`, `failure`, `rollback`">
-    Subscribed container update lifecycle events. Can be overridden per container via `wud.trigger.events` or `wud.trigger.<name>.events`.
+    Subscribed container update lifecycle events. Can be overridden per container via `wud.trigger.events` or `wud.trigger.<name>.events`. A trigger reports rollbacks only when its events include `rollback`, so setting `EVENTS` without it turns rollback notifications off for that trigger.
   </ConfigOption>
 
   <ConfigOption
