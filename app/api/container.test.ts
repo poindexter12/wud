@@ -975,6 +975,38 @@ describe('API Container', () => {
             expect(trigger).toHaveBeenCalledWith(expected);
         });
 
+        test('should say that the update is cooling down, not filtered', async () => {
+            const trigger = jest.fn().mockResolvedValue(undefined);
+            (registry.getState as jest.Mock).mockReturnValue({
+                trigger: {
+                    'dockercompose.main': Object.assign(
+                        batchTrigger(jest.fn()),
+                        {
+                            trigger,
+                            getTagRole: () => 'update',
+                            getRoleContainer: (container) => ({
+                                ...container,
+                                isCoolingDown: true,
+                                coolingDownUntil: Date.parse(
+                                    '2030-01-01T00:00:00Z',
+                                ),
+                                updateAvailable: false,
+                            }),
+                        },
+                    ),
+                },
+            });
+
+            const res = await request(app).post(
+                '/container2/triggers/dockercompose/main',
+            );
+            expect(res.status).toBe(400);
+            expect(res.body.message).toBe(
+                'Container db is cooling down until 2030-01-01T00:00:00.000Z; run it with overrideCooldown to update now',
+            );
+            expect(trigger).not.toHaveBeenCalled();
+        });
+
         test('should refuse an update its role filters reject, with the reason', async () => {
             const triggerBatch = jest.fn().mockResolvedValue(undefined);
             const trigger = jest.fn().mockResolvedValue(undefined);
@@ -1208,7 +1240,7 @@ describe('API Container', () => {
 
             expect(res.status).toBe(400);
             expect(res.body.message).toBe(
-                'None of the containers can run this trigger (Container worker has no pending update)',
+                'None of the containers can run this trigger (Container worker is cooling down; run it with overrideCooldown to update now)',
             );
             expect(triggerBatch).not.toHaveBeenCalled();
         });
