@@ -9,6 +9,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 ---
 
+- 🚀 [WATCHER] Add `wud.notify.tag.*` and `wud.update.tag.*` labels (and `notify` / `update` in `CONTAINERTAGS`) to follow different tags for notifications and updates, e.g. report new majors while updating within the current one
 - 🚀 [WATCHER] Add configurable per-SemVer-kind cool-down delays (`patch`, `minor`, `major`) across Docker, Swarm, Kubernetes, and Nomad watchers (#1667)
 - 🚀 [WATCHER] Add `wud.version.source` to read the version from a chosen label or environment variable built into the image
 - 🚀 [WATCHER] Add `wud.version.source=tag:semver` to identify versions by matching image digests to stable SemVer tags

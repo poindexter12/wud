@@ -1056,6 +1056,65 @@ describe('Container Store (SQLite)', () => {
         );
     });
 
+    describe('result.roles persistence', () => {
+        const withRoles = (tag: string, updateTag: string) => ({
+            ...sampleContainer,
+            result: { tag, roles: { update: { tag: updateTag } } },
+        });
+        const getUpdateResult = () =>
+            container.getContainer(sampleContainer.id)?.result?.roles?.update;
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test('role results are stored, and cleared once unused', () => {
+            container.insertContainer(withRoles('2.0.0', '1.1.0'));
+            expect(getUpdateResult()?.tag).toBe('1.1.0');
+
+            container.updateContainer(withRoles('2.0.0', '1.2.0'));
+            expect(getUpdateResult()?.tag).toBe('1.2.0');
+
+            container.updateContainer({
+                ...sampleContainer,
+                result: { tag: '2.0.0' },
+            });
+            expect(getUpdateResult()).toBeUndefined();
+        });
+
+        test('detectedAt follows the role result, not the default one', () => {
+            jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') });
+            container.insertContainer(withRoles('2.0.0', '1.1.0'));
+
+            jest.setSystemTime(new Date('2026-12-02T10:00:00.000Z'));
+            container.updateContainer(withRoles('2.1.0', '1.1.0'));
+            expect(getUpdateResult()?.detectedAt).toBe(
+                '2026-12-01T10:00:00.000Z',
+            );
+
+            container.updateContainer(withRoles('2.1.0', '1.2.0'));
+            expect(getUpdateResult()?.detectedAt).toBe(
+                '2026-12-02T10:00:00.000Z',
+            );
+        });
+
+        test('markContainerPreloaded flags the matching role result only', () => {
+            container.insertContainer(withRoles('2.0.0', '1.1.0'));
+            container.markContainerPreloaded(sampleContainer.id, {
+                tag: '1.1.0',
+            });
+            expect(getUpdateResult()?.preloaded).toBe(true);
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBeFalsy();
+
+            container.updateContainer(withRoles('2.0.0', '1.1.0'));
+            expect(getUpdateResult()?.preloaded).toBe(true);
+            container.updateContainer(withRoles('2.0.0', '1.2.0'));
+            expect(getUpdateResult()?.preloaded).toBeUndefined();
+        });
+    });
+
     describe('result.preloaded persistence & markContainerPreloaded (#1617)', () => {
         test('migration 0009_result_preloaded adds nullable preloaded column to container_results_history', () => {
             const sqlite = getSqlite();

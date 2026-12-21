@@ -1287,6 +1287,17 @@ components:
                                     type: string
                                 patch:
                                     type: string
+                        roles:
+                            type: object
+                            description: |
+                                Results found with the `notify.tag.*` and `update.tag.*` filters.
+                                Only the roles overriding the default `tag.*` filters are present;
+                                the triggers of the other roles act on the default result.
+                            properties:
+                                notify:
+                                    $ref: '#/components/schemas/ContainerRoleResult'
+                                update:
+                                    $ref: '#/components/schemas/ContainerRoleResult'
                         digest:
                             type: string
                             description: The remote manifest digest, when the container is watched by digest.
@@ -1340,6 +1351,28 @@ components:
                 - name
                 - watcher
                 - image
+        ContainerRoleResult:
+            type: object
+            description: Same fields as the default result.
+            properties:
+                tag:
+                    type: string
+                digest:
+                    type: string
+                indexDigest:
+                    type: string
+                created:
+                    type: string
+                detectedAt:
+                    type: string
+                    format: date-time
+                version:
+                    type: string
+                changelogUrl:
+                    type: string
+                    format: uri
+                preloaded:
+                    type: boolean
         ErrorResponse:
             type: object
             properties:

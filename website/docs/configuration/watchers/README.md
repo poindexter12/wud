@@ -69,7 +69,7 @@ To customize how WUD monitors specific containers or workloads (opt-in/opt-out, 
     required={false}
     defaultValue="Unset (existing defaults)"
     supported={
-      <>Exact Docker container names mapped to objects with <code>taginclude</code>, <code>tagexclude</code>, or both</>
+      <>Exact Docker container names mapped to objects with <code>taginclude</code>, <code>tagexclude</code>, <code>notify</code> or <code>update</code></>
     }>
     Configure tag filters in WUD for selected Docker containers. See [Central Tag Filters](#central-tag-filters).
   </ConfigOption>
@@ -291,9 +291,16 @@ Normal tag discovery and tag filters still select the remote candidate, includin
 
 Set `WUD_WATCHER_{watcher_name}_CONTAINERTAGS` on the WUD service to filter candidate tags for selected Docker containers without editing their labels or Compose files. Keys match literal, case-sensitive Docker container names with the leading `/` omitted. If the Compose service `database` creates a container named `immich_postgres`, use `immich_postgres` as the key. Each entry applies to containers monitored by that watcher.
 
-The setting accepts a JSON string or a native configuration object. Each entry must contain `taginclude`, `tagexclude`, or both. Use the same JavaScript regular expressions as the [tag filter labels](labels.md#3-filter-tags-with-regular-expressions) in the filter values. Configuration validation rejects invalid JSON, unknown fields, non-string filters, and invalid regular expressions.
+The setting accepts a JSON string or a native configuration object. Each entry must contain at least one of `taginclude`, `tagexclude`, `notify` and `update`. Use the same JavaScript regular expressions as the [tag filter labels](labels.md#3-filter-tags-with-regular-expressions) in the filter values. Configuration validation rejects invalid JSON, unknown fields, non-string filters, and invalid regular expressions.
 
 WUD resolves each filter separately. An explicit `wud.tag.include` or `wud.tag.exclude` label takes precedence over the matching central setting. An empty string clears the filter when used as a label value or as a central value with no corresponding label. Containers without an entry and fields omitted from an entry retain their existing behavior.
+
+An entry can also contain `notify` and `update` objects, with their own `taginclude` and `tagexclude`, to give [different filters to notifications and updates](labels.md#different-filters-for-notifications-and-updates). For each filter, WUD uses the first value found in this order: `wud.update.tag.include` label, `update.taginclude` setting, `wud.tag.include` label, `taginclude` setting (likewise for `notify` and for `exclude`).
+
+```yaml
+WUD_WATCHER_LOCAL_CONTAINERTAGS: >-
+  {"postgres":{"update":{"taginclude":"^$${major}\\.\\d+$$"}}}
+```
 
 Combine the tag filter with [digest watching](#central-digest-configuration) to monitor rebuilds of a specific tag. This example follows the exact `18-vectorchord1.5.0` tag on `immich_postgres` and excludes other tags, including PostgreSQL 19 and upgrade variants.
 

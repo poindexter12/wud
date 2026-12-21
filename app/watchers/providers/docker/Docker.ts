@@ -66,6 +66,7 @@ import {
     fullName,
     Container,
     resolveContainerMetadata,
+    getChangedRoles,
     hasTransitionedOutOfCooldown,
 } from '../../../model/container';
 import * as registry from '../../../registry';
@@ -92,6 +93,7 @@ import {
     resolveDigestConfig,
 } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
+import { findRoleResults } from '../../roleTagFilters';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Logger } from 'pino';
 
@@ -636,11 +638,12 @@ export class Docker extends Watcher {
         labels: Record<string, string> | undefined,
         recheckResult: boolean,
     ): boolean {
+        const configuredFilters = getContainerTagFilters(
+            this.configuration.containertags,
+            container.name,
+        );
         const { includeTags, excludeTags } = resolveContainerTagFilters(
-            getContainerTagFilters(
-                this.configuration.containertags,
-                container.name,
-            ),
+            configuredFilters,
             labels ?? {},
             labels ? labels[wudTagInclude] : container.includeTags,
             labels ? labels[wudTagExclude] : container.excludeTags,
@@ -651,7 +654,8 @@ export class Docker extends Watcher {
         container.includeTags = includeTags;
         container.excludeTags = excludeTags;
         const resultChanged =
-            recheckResult && removeExcludedTagResults(container, this.log);
+            recheckResult &&
+            removeExcludedTagResults(container, this.log, configuredFilters);
         return filtersChanged || resultChanged;
     }
 
@@ -831,14 +835,18 @@ export class Docker extends Watcher {
                     return helpers.error('any.invalid');
                 }
             });
+        const tagFiltersSchema = this.joi
+            .object({
+                taginclude: tagFilterSchema,
+                tagexclude: tagFilterSchema,
+            })
+            .min(1);
         const containerTagsSchema = this.joi.object().pattern(
             containerNamePattern,
-            this.joi
-                .object({
-                    taginclude: tagFilterSchema,
-                    tagexclude: tagFilterSchema,
-                })
-                .min(1),
+            tagFiltersSchema.keys({
+                notify: tagFiltersSchema,
+                update: tagFiltersSchema,
+            }),
         );
         return joi.object().keys({
             socket: this.joi.string().default('/var/run/docker.sock'),
@@ -2287,10 +2295,17 @@ export class Docker extends Watcher {
         }
 
         try {
-            containerWithResult.result = await this.findNewVersion(
+            const result = await this.findNewVersion(container, logContainer);
+            const roles = await findRoleResults(
                 container,
-                logContainer,
+                (roleContainer) =>
+                    this.findNewVersion(roleContainer, logContainer),
+                getContainerTagFilters(
+                    this.configuration.containertags,
+                    container.name,
+                ),
             );
+            containerWithResult.result = roles ? { ...result, roles } : result;
         } catch (e: any) {
             const errorMessage = formatErrorMessage(e);
             logContainer.warn(`Error when processing (${errorMessage})`);
@@ -3357,7 +3372,11 @@ export class Docker extends Watcher {
 
                 if (
                     (configuredFilters || hadCentralTagFilters) &&
-                    removeExcludedTagResults(containerInStore, this.log)
+                    removeExcludedTagResults(
+                        containerInStore,
+                        this.log,
+                        configuredFilters,
+                    )
                 ) {
                     isUpdated = true;
                 }
@@ -3645,6 +3664,7 @@ export class Docker extends Watcher {
             const resultChanged = removeExcludedTagResults(
                 normalized,
                 this.log,
+                configuredFilters,
             );
             if (
                 resultChanged ||
@@ -3669,13 +3689,14 @@ export class Docker extends Watcher {
             return {
                 container: containerWithResult,
                 changed: containerWithResult.updateAvailable,
+                changedRoles: getChangedRoles(containerWithResult),
             };
         }
 
         const logContainer = this.log.child({
             container: fullName(containerWithResult),
         });
-        const containerReport = {
+        const containerReport: ContainerReport = {
             container: containerWithResult,
             changed: false,
         };
@@ -3712,6 +3733,10 @@ export class Docker extends Watcher {
             containerReport.changed =
                 (resultChanged || transitionedOutOfCooldown) &&
                 isUpdateAvailable;
+            containerReport.changedRoles = getChangedRoles(
+                containerReport.container,
+                containerInDb,
+            );
         }
         return containerReport;
     }

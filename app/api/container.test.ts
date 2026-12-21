@@ -709,6 +709,39 @@ describe('API Container', () => {
             );
         });
 
+        test('should hand over the containers as seen by the trigger role', async () => {
+            const triggerBatch = jest.fn().mockResolvedValue(undefined);
+            const trigger = jest.fn().mockResolvedValue(undefined);
+            (registry.getState as jest.Mock).mockReturnValue({
+                trigger: {
+                    'dockercompose.main': {
+                        ...batchTrigger(triggerBatch),
+                        trigger,
+                        getRoleContainer: (container) => ({
+                            ...container,
+                            updateAvailable: container.id === 'container1',
+                            role: 'update',
+                        }),
+                    },
+                },
+            });
+            const expected = expect.objectContaining({
+                id: 'container1',
+                role: 'update',
+            });
+
+            await request(app)
+                .post('/triggers/dockercompose/main')
+                .send({ containers: ['container1', 'container2'] })
+                .expect(200);
+            expect(triggerBatch).toHaveBeenCalledWith([expected]);
+
+            await request(app)
+                .post('/container1/triggers/dockercompose/main')
+                .expect(200);
+            expect(trigger).toHaveBeenCalledWith(expected);
+        });
+
         test('should run triggerBatch once with all containers', async () => {
             const triggerBatch = jest.fn().mockResolvedValue(undefined);
             (registry.getState as jest.Mock).mockReturnValue({

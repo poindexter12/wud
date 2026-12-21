@@ -4,6 +4,7 @@ import * as event from '../../event';
 import * as storeContainer from '../../store/container';
 import log from '../../log';
 import Trigger from './Trigger';
+import { validate } from '../../model/container';
 
 jest.mock('../../log');
 jest.mock('../../event');
@@ -2085,5 +2086,96 @@ describe('granular per-trigger labels (fixes #691)', () => {
             }
             expect(new SingleTrigger().supportsBatch()).toBe(false);
         });
+    });
+});
+
+describe('tag filters by role', () => {
+    // 17.2 running, 18.1 is the newest tag, 17.4 the newest one to apply
+    const getContainer = (roles = { update: { tag: '17.4' } }) =>
+        validate({
+            id: 'postgres-id',
+            name: 'postgres',
+            watcher: 'local',
+            image: {
+                id: 'image-id',
+                registry: { name: 'hub', url: 'https://hub' },
+                name: 'library/postgres',
+                tag: { value: '17.2', semver: true },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+            result: { tag: '18.1', roles },
+        });
+    const getTrigger = (type, configuration = {}) => {
+        const roleTrigger = new Trigger();
+        roleTrigger.log = log;
+        roleTrigger.type = type;
+        roleTrigger.name = 'test';
+        roleTrigger.configuration = { ...configurationValid, ...configuration };
+        roleTrigger.trigger = jest.fn();
+        roleTrigger.triggerBatch = jest.fn();
+        return roleTrigger;
+    };
+
+    test.each([
+        ['docker', 'update'],
+        ['dockercompose', 'update'],
+        ['nomad', 'update'],
+        ['command', 'notify'],
+        ['ntfy', 'notify'],
+    ])('%s should follow the %s role', (type, role) => {
+        expect(getTrigger(type).getTagRole()).toBe(role);
+    });
+
+    test('a pending major should not hold back the update trigger', async () => {
+        const report = { container: getContainer(), changed: true };
+        const updater = getTrigger('docker', { threshold: 'minor' });
+        const notifier = getTrigger('ntfy');
+        await updater.handleContainerReport(report);
+        await notifier.handleContainerReport(report);
+        expect(updater.trigger.mock.calls[0][0].updateKind.remoteValue).toBe(
+            '17.4',
+        );
+        expect(notifier.trigger.mock.calls[0][0].updateKind.remoteValue).toBe(
+            '18.1',
+        );
+    });
+
+    test('batch mode should follow the role too', async () => {
+        const updater = getTrigger('dockercompose', { threshold: 'minor' });
+        await updater.handleContainerReports([
+            { container: getContainer(), changed: true },
+            {
+                container: getContainer({ update: { tag: '17.2' } }),
+                changed: true,
+            },
+        ]);
+        expect(
+            updater.triggerBatch.mock.calls[0][0].map(
+                (container) => container.result.tag,
+            ),
+        ).toEqual(['17.4']);
+    });
+
+    test('once should be evaluated by role', async () => {
+        const report = {
+            container: getContainer(),
+            changed: false,
+            changedRoles: { update: true },
+        };
+        const updater = getTrigger('docker');
+        const notifier = getTrigger('ntfy');
+        await updater.handleContainerReport(report);
+        await notifier.handleContainerReport(report);
+        expect(updater.trigger).toHaveBeenCalledTimes(1);
+        expect(notifier.trigger).not.toHaveBeenCalled();
+    });
+
+    test('preload should fetch the image of the role', async () => {
+        const updater = getTrigger('docker', { preload: true });
+        updater.preload = jest.fn();
+        await updater.handleContainerPreload({ container: getContainer() });
+        expect(updater.preload.mock.calls[0][0].result.tag).toBe('17.4');
     });
 });
