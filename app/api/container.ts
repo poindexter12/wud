@@ -177,6 +177,12 @@ function getManualRunRefusal(
     if (typeof trigger.getManualRunRefusal !== 'function') {
         return `Trigger ${trigger.getId?.() ?? ''} cannot be run manually`;
     }
+    if (container.isCoolingDown && !container.overrideCooldown) {
+        const until = container.coolingDownUntil
+            ? ` until ${new Date(container.coolingDownUntil).toISOString()}`
+            : '';
+        return `Container ${container.name} is cooling down${until}; run it with overrideCooldown to update now`;
+    }
     if (
         container !== storedContainer &&
         storedContainer.updateAvailable &&
