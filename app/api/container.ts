@@ -186,7 +186,10 @@ export async function runTriggerForContainer(req, res) {
                 if (overrideCooldown) {
                     containerToTrigger.overrideCooldown = true;
                 }
-                await triggerToRun.trigger(containerToTrigger);
+                await triggerToRun.trigger(
+                    triggerToRun.getRoleContainer?.(containerToTrigger) ??
+                        containerToTrigger,
+                );
                 log.info(
                     `Trigger executed with success (type=${triggerType}, name=${triggerName}, container=${JSON.stringify(containerToTrigger)})`,
                 );
@@ -297,7 +300,10 @@ export async function runTriggerForContainers(req, res) {
 
     // Notification triggers do not filter on their own: only hand over
     // containers with a pending, non-snoozed update.
-    const containersToTrigger = containers.filter((container) => {
+    const roleContainers = containers.map(
+        (container) => triggerToRun.getRoleContainer?.(container) ?? container,
+    );
+    const containersToTrigger = roleContainers.filter((container) => {
         if (!container.updateAvailable || container.isSnoozed) {
             log.info(
                 `Container ${container.name} has no pending update => skipped from batch (type=${triggerType}, name=${triggerName})`,

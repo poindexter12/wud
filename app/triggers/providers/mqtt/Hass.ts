@@ -840,7 +840,9 @@ class Hass {
                 ) || updateTriggers[0];
 
             if (updateTrigger) {
-                await updateTrigger.trigger(container);
+                await updateTrigger.trigger(
+                    updateTrigger.getRoleContainer?.(container) ?? container,
+                );
             } else {
                 this.log.warn(
                     `No update trigger (${UPDATE_TRIGGER_TYPES.join('/')}) associated with container ${container.name}; ignoring install command`,

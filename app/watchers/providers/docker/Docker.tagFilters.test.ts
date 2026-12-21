@@ -117,6 +117,97 @@ describe('Docker tag filter state (SQLite)', () => {
         );
     }
 
+    describe('filters by role', () => {
+        const withinMajor = '^${major}\\.\\d+$';
+        const getTags = jest.fn();
+        const container = {
+            ...trackedContainer,
+            name: 'postgres',
+            image: {
+                ...trackedContainer.image,
+                tag: { value: '17.2', semver: true },
+            },
+            result: { tag: '17.2' },
+        };
+
+        beforeEach(() => {
+            getTags.mockResolvedValue(['17.2', '17.4', '18.1']);
+            jest.mocked(registry.getState).mockReturnValue({
+                registry: {
+                    ghcr: {
+                        getId: () => 'ghcr',
+                        match: () => true,
+                        normalizeImage: (image: object) => image,
+                        shouldWatchDigest: () => false,
+                        getTags,
+                        getImageManifestDigest: async () => ({}),
+                    } as unknown as Registry,
+                },
+                watcher: {},
+                trigger: {},
+                authentication: {},
+            });
+        });
+
+        test.each([
+            ['labels', { 'wud.update.tag.include': withinMajor }, {}],
+            [
+                'central settings',
+                {},
+                {
+                    containertags: {
+                        postgres: { update: { taginclude: withinMajor } },
+                    },
+                },
+            ],
+        ])(
+            'a pending major does not hide the next minor from updates (%s)',
+            async (_source, labels, configuration) => {
+                store.insertContainer({ ...container, labels });
+                await register(configuration);
+
+                const watch = () =>
+                    docker.watchContainer(store.getContainer(containerId)!);
+                const report = await watch();
+                expect(report).toMatchObject({
+                    changed: true,
+                    changedRoles: { update: true },
+                });
+                expect(store.getContainer(containerId)?.result).toMatchObject({
+                    tag: '18.1',
+                    candidates: { major: '18.1', minor: '17.4' },
+                    roles: { update: { tag: '17.4' } },
+                });
+
+                // Nothing new
+                await expect(watch()).resolves.toMatchObject({
+                    changed: false,
+                    changedRoles: { update: false },
+                });
+
+                // A new minor concerns the update role only
+                getTags.mockResolvedValue(['17.2', '17.4', '17.5', '18.1']);
+                await expect(watch()).resolves.toMatchObject({
+                    changed: false,
+                    changedRoles: { update: true },
+                });
+            },
+        );
+
+        test('central settings apply to a stored result before the next lookup', async () => {
+            store.insertContainer({ ...container, result: { tag: '18.1' } });
+            await register({
+                containertags: {
+                    postgres: { update: { taginclude: withinMajor } },
+                },
+            });
+            expect(store.getContainer(containerId)?.result).toMatchObject({
+                tag: '18.1',
+                roles: { update: { tag: '17.2' } },
+            });
+        });
+    });
+
     test('a rename supersedes the excluded proposal without deleting history', async () => {
         store.insertContainer(trackedContainer);
         await register();

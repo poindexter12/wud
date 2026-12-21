@@ -105,6 +105,15 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
   </ConfigOption>
 
   <ConfigOption
+    name="notify.tag.exclude, notify.tag.include, notify.tag.transform"
+    required={false}
+    type="regex"
+    defaultValue="Matching `tag.*` label"
+    supported="Same as the matching `tag.*` label">
+    Tag filters for the triggers that report updates (see [Different Filters for Notifications and Updates](#different-filters-for-notifications-and-updates))
+  </ConfigOption>
+
+  <ConfigOption
     name="tag.exclude"
     required={false}
     type="regex"
@@ -158,6 +167,15 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     supported="`trigger1,trigger2:threshold`">
     List of triggers to include for this container
+  </ConfigOption>
+
+  <ConfigOption
+    name="update.tag.exclude, update.tag.include, update.tag.transform"
+    required={false}
+    type="regex"
+    defaultValue="Matching `tag.*` label"
+    supported="Same as the matching `tag.*` label">
+    Tag filters for the triggers that apply updates (see [Different Filters for Notifications and Updates](#different-filters-for-notifications-and-updates))
   </ConfigOption>
 
   <ConfigOption
@@ -667,6 +685,36 @@ services:
 
 </TabItem>
 </Tabs>
+
+#### Different Filters for Notifications and Updates
+
+By default, every trigger follows the `tag.*` labels, so they all act on the same version: the newest matching one. When that version is a new major, a `docker` trigger with `THRESHOLD=minor` ignores it, and the container does not get the minor and patch versions published in the meantime.
+
+Add `notify.tag.*` or `update.tag.*` labels to give each kind of trigger its own filters:
+
+| Labels | Triggers |
+| :--- | :--- |
+| `notify.tag.include`, `notify.tag.exclude`, `notify.tag.transform` | All the other triggers, `command` included |
+| `update.tag.include`, `update.tag.exclude`, `update.tag.transform` | `docker`, `dockercompose` and `nomad` |
+
+This example reports every new version, and only updates within the running major:
+
+```yaml title="compose.yaml"
+services:
+  postgres:
+    image: postgres:17.2
+    labels:
+      - wud.update.tag.include=^$${major}\.\d+$$
+```
+
+When `17.4` and `18.1` are available, notifications announce `18.1` and the `docker` trigger updates the container to `17.4`.
+
+- Each label replaces the matching `tag.*` label for its triggers. Without it, they follow the `tag.*` label. An empty value removes the filter.
+- As with `tag.include`, setting an include pattern turns off the default checks on the tag prefix, flavor, pre-release and number of segments. Prefer a complete pattern ending with `$`: `^${major}\.` alone also accepts tags with another number of segments, such as `17.6.1` for a container running `17.2`.
+- `THRESHOLD`, `ONCE` and the cool-down apply to the version each trigger acts on. This is also true when a trigger is run manually: the `docker` trigger never goes beyond the `update.tag.*` filters.
+- The UI, the API and the `mqtt` trigger keep showing the version found with the `tag.*` labels. The API returns the other ones in `result.roles`.
+
+With the Docker watcher, `include` and `exclude` can also be set [centrally](README.md#central-tag-filters).
 
 ---
 

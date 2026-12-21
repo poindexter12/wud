@@ -1,5 +1,9 @@
 import type { Logger } from 'pino';
-import { getBaselineTag, type Container } from '../../../model/container';
+import {
+    getBaselineTag,
+    TAG_ROLES,
+    type Container,
+} from '../../../model/container';
 import {
     parse as parseSemver,
     isGreater as isGreaterSemver,
@@ -10,8 +14,12 @@ import {
 } from '../../../tag';
 import { wudTagInclude, wudTagExclude } from './label';
 import { getLookupContainer } from './upstream';
+import {
+    getRoleLookupContainer,
+    type RoleTagRules,
+} from '../../roleTagFilters';
 
-interface ContainerTagFilters {
+interface ContainerTagFilters extends RoleTagRules {
     taginclude?: string;
     tagexclude?: string;
 }
@@ -57,7 +65,57 @@ export function resolveContainerTagFilters(
 export function removeExcludedTagResults(
     container: Container,
     log: Logger,
+    rules?: RoleTagRules,
 ): boolean {
+    const defaultChanged = removeExcludedDefaultResult(container, log);
+    const rolesChanged = removeExcludedRoleResults(container, log, rules);
+    return defaultChanged || rolesChanged;
+}
+
+function removeExcludedRoleResults(
+    container: Container,
+    log: Logger,
+    rules?: RoleTagRules,
+): boolean {
+    if (!container.result || !container.image) {
+        return false;
+    }
+    const baseline = getBaselineTag(container);
+    const roles = { ...container.result.roles };
+    let changed = false;
+    for (const role of TAG_ROLES) {
+        const roleContainer = getRoleLookupContainer(container, role, rules);
+        const tag = roles[role]?.tag;
+        if (!roleContainer) {
+            if (roles[role]) {
+                delete roles[role];
+                changed = true;
+            }
+        } else if (
+            !tag ||
+            (tag !== baseline &&
+                getTagCandidates(
+                    getLookupContainer(roleContainer),
+                    [tag],
+                    log,
+                    false,
+                ).length === 0)
+        ) {
+            // Keep an entry: without one, the role would follow the default result
+            roles[role] = { tag: baseline };
+            changed = true;
+        }
+    }
+    if (changed) {
+        container.result = {
+            ...container.result,
+            roles: Object.keys(roles).length > 0 ? roles : undefined,
+        };
+    }
+    return changed;
+}
+
+function removeExcludedDefaultResult(container: Container, log: Logger) {
     const result = container.result;
     if (!result || !container.image) {
         return false;
@@ -88,7 +146,7 @@ export function removeExcludedTagResults(
     ) {
         // The SQLite store takes the current result from its latest history row.
         // Saving the baseline supersedes a rejected proposal without deleting history.
-        container.result = { tag: baseline };
+        container.result = { tag: baseline, roles: result.roles };
         return true;
     }
 

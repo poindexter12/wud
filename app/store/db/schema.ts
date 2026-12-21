@@ -6,6 +6,7 @@ import {
     uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
+import type { ContainerResult } from '../../model/container';
 
 // App metadata table
 export const appInfo = sqliteTable('app_info', {
@@ -106,6 +107,10 @@ export const containerResultsHistory = sqliteTable(
             minor?: string;
             patch?: string;
         }>(),
+        // Results of the roles that override the default tag filters
+        roles: text('roles', { mode: 'json' }).$type<
+            NonNullable<ContainerResult['roles']>
+        >(),
         preloaded: integer('preloaded', { mode: 'boolean' }),
         updateAvailable: integer('update_available', { mode: 'boolean' })
             .notNull()
