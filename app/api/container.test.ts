@@ -163,6 +163,25 @@ describe('API Container', () => {
         ]);
     });
 
+    test('getContainerTriggers should mask the credentials of trigger URLs', async () => {
+        (storeContainer.getContainer as jest.Mock).mockReturnValue({
+            id: 'container1',
+        });
+        (registry.getState as jest.Mock).mockReturnValue({
+            trigger: {
+                'mqtt.broker': createTrigger('mqtt', 'broker', {
+                    url: 'mqtt://user:secret@broker:1883',
+                }),
+            },
+        });
+
+        const res = await request(app).get('/container1/triggers');
+        expect(res.status).toBe(200);
+        expect(res.body[0].configuration).toEqual({
+            url: 'mqtt://user:s****t@broker:1883',
+        });
+    });
+
     test('getContainerTriggers should associate explicitly included opt-in triggers', async () => {
         (storeContainer.getContainer as jest.Mock).mockReturnValue({
             id: 'container1',

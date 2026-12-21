@@ -50,6 +50,7 @@ describe('HTTP Trigger', () => {
 
         expect(http.maskConfiguration()).toEqual({
             ...http.configuration,
+            url: 'h*************************k',
             auth: {
                 ...http.configuration.auth,
                 password: 'p**s',

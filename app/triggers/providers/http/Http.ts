@@ -41,6 +41,7 @@ class Http extends Trigger {
     maskConfiguration(): ComponentConfiguration {
         const masked: ComponentConfiguration = {
             ...this.configuration,
+            url: Http.mask(this.configuration.url),
             auth: {
                 ...this.configuration.auth,
                 password: Http.mask(this.configuration.auth?.password),

@@ -119,7 +119,7 @@ function mapTriggerToItem(id: string, trigger: Trigger): TriggerApiItem {
         id,
         type: trigger.type,
         name: trigger.name,
-        configuration: trigger.maskConfiguration(),
+        configuration: Trigger.maskUrlCredentials(trigger.maskConfiguration()),
         supportsSimulation:
             typeof trigger.supportsSimulation === 'function'
                 ? trigger.supportsSimulation()
