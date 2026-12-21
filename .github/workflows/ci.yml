@@ -100,7 +100,7 @@ jobs:
   update-screenshots:
     name: Update Documentation Screenshots
     needs: [build-docs]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository == 'getwud/wud' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -259,7 +259,7 @@ jobs:
   publish:
     name: Publish Docker Image
     needs: [lint, unit-test, e2e-test, e2e-kubernetes, e2e-nomad, e2e-swarm, ui-e2e-test]
-    if: github.event_name == 'push'
+    if: github.repository == 'getwud/wud' && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -304,7 +304,7 @@ jobs:
   deploy-docs:
     name: Deploy Docs
     needs: [build-docs, publish]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository == 'getwud/wud' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
