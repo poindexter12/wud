@@ -1,0 +1,60 @@
+name: Fork image
+
+# Fork only. Push a tag <upstream version>-main.<upstream commit>-role.<n>
+# (or <upstream version>-role.<n> on top of a release) to publish it to GHCR.
+on:
+  push:
+    tags:
+      - '*-role.*'
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/poindexter12/wud
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci && npm run lint && npm test
+        working-directory: app
+      - run: npm ci && npm run lint -- --no-fix && npm run test:unit
+        working-directory: ui
+
+  image:
+    needs: test
+    if: github.repository == 'poindexter12/wud'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v5
+        id: build
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64/v8
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+          build-args: |
+            WUD_VERSION=${{ github.ref_name }}
+      - run: echo "\`$IMAGE:$GITHUB_REF_NAME@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
