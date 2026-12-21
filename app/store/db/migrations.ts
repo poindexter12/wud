@@ -207,6 +207,11 @@ export const migrations: Migration[] = [
             `ALTER TABLE container_results_history ADD COLUMN revision TEXT;`,
         ],
     },
+    {
+        id: 12,
+        name: '0012_result_roles',
+        sql: [`ALTER TABLE container_results_history ADD COLUMN roles TEXT;`],
+    },
 ];
 
 export function runMigrations(sqlite: DatabaseSync) {

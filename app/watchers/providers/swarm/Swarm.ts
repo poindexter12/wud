@@ -45,6 +45,7 @@ import {
     resolveContainerMetadata,
     fullName,
     Container,
+    getChangedRoles,
     hasTransitionedOutOfCooldown,
 } from '../../../model/container';
 import * as registry from '../../../registry';
@@ -56,7 +57,10 @@ import {
 import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
+import Watcher, {
+    ContainerReport,
+    createDelayConfigurationSchema,
+} from '../../Watcher';
 import { resolveCandidateUpdate } from '../../candidateResolution';
 import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
@@ -64,6 +68,7 @@ import {
     wudVersionSource,
     workloadVersion,
 } from '../../../model/versionSource';
+import { findRoleResults } from '../../roleTagFilters';
 import { ComponentConfiguration } from '../../../registry/Component';
 
 export interface SwarmWatcherConfiguration extends ComponentConfiguration {
@@ -921,10 +926,11 @@ export class Swarm extends Watcher {
         logContainer.debug('Start watching');
 
         try {
-            containerWithResult.result = await this.findNewVersion(
-                container,
-                logContainer,
+            const result = await this.findNewVersion(container, logContainer);
+            const roles = await findRoleResults(container, (roleContainer) =>
+                this.findNewVersion(roleContainer, logContainer),
             );
+            containerWithResult.result = roles ? { ...result, roles } : result;
         } catch (e: any) {
             logContainer.warn(`Error when processing (${e.message})`);
             logContainer.debug(this.errorForRegistryLog(e));
@@ -944,13 +950,14 @@ export class Swarm extends Watcher {
             return {
                 container: containerWithResult,
                 changed: containerWithResult.updateAvailable,
+                changedRoles: getChangedRoles(containerWithResult),
             };
         }
 
         const logContainer = this.log.child({
             container: fullName(containerWithResult),
         });
-        const containerReport = {
+        const containerReport: ContainerReport = {
             container: containerWithResult,
             changed: false,
         };
@@ -983,6 +990,10 @@ export class Swarm extends Watcher {
             containerReport.changed =
                 (resultChanged || transitionedOutOfCooldown) &&
                 isUpdateAvailable;
+            containerReport.changedRoles = getChangedRoles(
+                containerReport.container,
+                containerInDb,
+            );
         }
         return containerReport;
     }
