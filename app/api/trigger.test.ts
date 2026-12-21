@@ -34,7 +34,9 @@ jest.mock('../registry', () => ({
             'legacy.custom': {
                 type: 'legacy',
                 name: 'custom',
-                maskConfiguration: () => ({}),
+                maskConfiguration: () => ({
+                    url: 'mqtt://user:secret@broker:1883',
+                }),
                 trigger: mockLegacyTrigger,
             },
         },
@@ -69,7 +71,7 @@ describe('API Trigger', () => {
                 id: 'legacy.custom',
                 type: 'legacy',
                 name: 'custom',
-                configuration: {},
+                configuration: { url: 'mqtt://user:s****t@broker:1883' },
                 supportsSimulation: false,
                 supportsBatch: false,
             },

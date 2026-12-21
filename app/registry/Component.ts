@@ -116,6 +116,43 @@ class Component {
     }
 
     /**
+     * Mask the password of every URL with credentials
+     * (scheme://user:password@host) found in a configuration.
+     * @param value the configuration, or a part of it
+     * @returns a copy with the passwords masked
+     */
+    static maskUrlCredentials<T>(value: T): T {
+        if (Array.isArray(value)) {
+            return value.map((item) => Component.maskUrlCredentials(item)) as T;
+        }
+        if (value && typeof value === 'object') {
+            return Object.fromEntries(
+                Object.entries(value).map(([key, item]) => [
+                    key,
+                    Component.maskUrlCredentials(item),
+                ]),
+            ) as T;
+        }
+        if (
+            typeof value !== 'string' ||
+            !/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value)
+        ) {
+            return value;
+        }
+        try {
+            const url = new URL(value);
+            if (!url.password) {
+                return value;
+            }
+            url.password =
+                Component.mask(decodeURIComponent(url.password)) ?? '';
+            return url.toString() as T;
+        } catch {
+            return value;
+        }
+    }
+
+    /**
      * Mask a String
      * @param value the value to mask
      * @param nb the number of chars to keep start/end
