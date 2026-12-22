@@ -19,3 +19,4 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 - 🐛 [API] Mask the ntfy topic, the http trigger URL and the password of any URL with credentials in the trigger configurations returned by the API
 - 🐛 [WATCHER] Keep the stored containers of the other watchers of the same Docker host, so that their updates are not reported again after a restart
+- 🐛 [TRIGGER] Do not update a container again to an image that was just rolled back (remembered by container name, so a recreate with a new id does not forget it), run one update of a container at a time, and keep the replacement when the archived container is gone instead of leaving the service with no container
