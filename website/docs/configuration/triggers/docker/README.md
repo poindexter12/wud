@@ -366,6 +366,21 @@ Transient Docker Engine inspection errors are retried and never produce a verdic
 on their own; only an observed exit or a container that stays uninspectable for
 the whole window/grace is treated as a crash.
 
+### After a rollback
+
+WUD remembers each rolled-back update by watcher, container name and target
+image (tag and digest), so a container recreated under the same name, with a
+new id, is not updated to the same image again automatically. The update is
+retried when another version is found, or when the trigger is run manually.
+The memory is kept in memory only: after a WUD restart the next report of that
+update can try it once more.
+
+Only one update of a container runs at a time: a second run on the same
+container while the first is still in its health gate is refused. Before the
+replacement is removed, WUD checks that the archived container still exists;
+if it is gone, the replacement is kept rather than leaving the service with no
+container, and the rollback is reported as failed at step `S0`.
+
 :::warning
 A container started with `AutoRemove` cannot be archived, so the automatic
 rollback is skipped for it (WUD logs a warning and proceeds without a rollback

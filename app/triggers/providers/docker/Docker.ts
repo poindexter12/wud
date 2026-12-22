@@ -1,6 +1,10 @@
 import parse from 'parse-docker-image-name';
 import Dockerode from 'dockerode';
-import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
+import Trigger, {
+    TriggerConfiguration,
+    RollbackReport,
+    ContainerReport,
+} from '../Trigger';
 import * as event from '../../../event';
 import { getState } from '../../../registry';
 import { Container, ContainerImage, fullName } from '../../../model/container';
@@ -57,6 +61,39 @@ const RATE_LIMIT_MESSAGE = /toomanyrequests|too many requests|HTTP code 429/i;
 const RETRY_AFTER_MESSAGE = /retry-after:\s*([\d.]+)\s*(µs|us|ms|s)?/i;
 
 const inFlightImagePreloads = new Map<string, Promise<void>>();
+
+/** Containers being updated, by watcher and container name. */
+const updatesInProgress = new Set<string>();
+
+/**
+ * Update targets that were rolled back, by watcher and container name.
+ * Keyed on the name rather than the container id: a rollback or a recreate
+ * gives the container a new id, but it is still the same service refusing
+ * the same image.
+ */
+const rolledBackUpdates = new Map<string, string>();
+
+/**
+ * Key a container by watcher and name, which survive a recreate.
+ */
+export function getUpdateKey(container: Container): string {
+    return `${container.watcher}/${container.name}`;
+}
+
+/**
+ * The image a container would be updated to: name, tag and digest.
+ */
+export function getUpdateTarget(container: Container): string {
+    return `${container.image?.name}:${container.result?.tag ?? ''}@${container.result?.digest ?? ''}`;
+}
+
+/**
+ * Forget every remembered rollback and update in progress (tests only).
+ */
+export function resetUpdateState(): void {
+    updatesInProgress.clear();
+    rolledBackUpdates.clear();
+}
 
 export interface PreloadTarget {
     imageFullName: string;
@@ -1548,6 +1585,7 @@ class Docker extends Trigger {
             keepArchive: opts.keepArchive,
             gateHealth: opts.gateHealth,
             emitRollback: opts.emitRollback,
+            findContainer: (name) => dockerApi.getContainer(name),
             createNewContainer: (options) =>
                 this.createContainerWithMultiNetworkFallback(
                     dockerApi,
@@ -1560,6 +1598,12 @@ class Docker extends Trigger {
         });
 
         if (outcome.rolledBack) {
+            if (opts.recreateOnly !== true) {
+                rolledBackUpdates.set(
+                    getUpdateKey(container),
+                    getUpdateTarget(container),
+                );
+            }
             if (opts.emitRollback !== false) {
                 logContainer.warn(
                     `Container ${containerName} rolled back to the previous image (reason: ${outcome.reason}, status: ${outcome.status})`,
@@ -1579,6 +1623,8 @@ class Docker extends Trigger {
             }
             return outcome;
         }
+
+        rolledBackUpdates.delete(getUpdateKey(container));
 
         // Healthy verdict: deferred prune can now run.
         if (
@@ -1659,7 +1705,84 @@ class Docker extends Trigger {
      * gated. Otherwise the historical stop -> remove -> create -> start flow is
      * preserved byte-for-byte.
      */
+    /**
+     * Return why an automatic update must be skipped because the same update
+     * of the same container was rolled back, or undefined.
+     */
+    getRolledBackRefusal(container: Container): string | undefined {
+        if (!container?.name) {
+            return undefined;
+        }
+        const target = rolledBackUpdates.get(getUpdateKey(container));
+        if (!target || target !== getUpdateTarget(container)) {
+            return undefined;
+        }
+        return `The update of container ${container.name} to ${container.result?.tag} was rolled back; it is not retried automatically until another version is found (run the trigger manually to retry it)`;
+    }
+
+    /**
+     * Skip an automatic update that was rolled back before: the restored
+     * container would otherwise be updated again at once, and again after
+     * each rollback.
+     */
+    private isRolledBackReport(report: ContainerReport): boolean {
+        const roleReport = this.getRoleReport(report);
+        const container = roleReport?.container;
+        if (
+            !container?.updateAvailable ||
+            !(roleReport.changed || !this.configuration.once)
+        ) {
+            return false;
+        }
+        const reason = this.getRolledBackRefusal(container);
+        if (reason) {
+            this.log
+                .child({ container: fullName(container) })
+                .info(`${reason} => skip`);
+            return true;
+        }
+        return false;
+    }
+
+    async handleContainerReport(report: ContainerReport) {
+        if (this.isRolledBackReport(report)) {
+            return;
+        }
+        return super.handleContainerReport(report);
+    }
+
+    async handleContainerReports(containerReports: ContainerReport[]) {
+        return super.handleContainerReports(
+            containerReports.filter(
+                (report) => !this.isRolledBackReport(report),
+            ),
+        );
+    }
+
+    /**
+     * Update a container, one update at a time per container: a second run
+     * on the same container while the first is still in its health gate
+     * would take the replacement or the archive as its own source.
+     */
     async performUpdate(
+        container: Container,
+        opts: PerformUpdateOptions = {},
+    ): Promise<SwapOutcome | undefined> {
+        const key = getUpdateKey(container);
+        if (updatesInProgress.has(key)) {
+            throw new Error(
+                `Container ${container.name} is already being updated`,
+            );
+        }
+        updatesInProgress.add(key);
+        try {
+            return await this.runPerformUpdate(container, opts);
+        } finally {
+            updatesInProgress.delete(key);
+        }
+    }
+
+    private async runPerformUpdate(
         container: Container,
         opts: PerformUpdateOptions = {},
     ): Promise<SwapOutcome | undefined> {
