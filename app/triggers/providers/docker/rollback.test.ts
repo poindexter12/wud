@@ -416,6 +416,59 @@ describe('replaceContainerWithHealthGate', () => {
         expect(outcome.archiveName).toEqual('web-wud-old-123');
     });
 
+    const noSuchContainer = (id) =>
+        Object.assign(
+            new Error(
+                `(HTTP code 404) no such container - No such container: ${id}`,
+            ),
+            { statusCode: 404 },
+        );
+    const unhealthy = () =>
+        Promise.resolve({
+            State: { Running: true, Health: { Status: 'unhealthy' } },
+        });
+
+    test('should keep the replacement when the archive is gone before the rollback', async () => {
+        const mocks = buildMocks({ newInspect: unhealthy });
+        mocks.currentContainer.inspect = jest.fn(() =>
+            Promise.reject(noSuchContainer('old-id')),
+        );
+        const findContainer = jest.fn(() => ({
+            inspect: jest.fn(() =>
+                Promise.reject(noSuchContainer('web-wud-old-123')),
+            ),
+        }));
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { findContainer }),
+        );
+        expect(outcome.status).toEqual('failed');
+        expect(outcome.error.step).toEqual('S0');
+        expect(findContainer).toHaveBeenCalledWith('web-wud-old-123');
+        expect(mocks.newContainer.stop).not.toHaveBeenCalled();
+        expect(mocks.newContainer.remove).not.toHaveBeenCalled();
+    });
+
+    test('should restore the archive found by name when its id is gone', async () => {
+        const mocks = buildMocks({
+            newInspect: unhealthy,
+            renameErrors: [undefined, noSuchContainer('old-id')],
+        });
+        mocks.currentContainer.inspect = jest.fn(() => Promise.resolve({}));
+        const archived = {
+            id: 'archived-id',
+            inspect: jest.fn(() => Promise.resolve({})),
+            rename: jest.fn(() => Promise.resolve()),
+            start: jest.fn(() => Promise.resolve()),
+        };
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { findContainer: jest.fn(() => archived) }),
+        );
+        expect(outcome.status).toEqual('succeeded');
+        expect(archived.rename).toHaveBeenCalledWith({ name: 'web' });
+        expect(archived.start).toHaveBeenCalled();
+        expect(outcome.containerId).toEqual('archived-id');
+    });
+
     test('S4 failure should report the restored-but-stopped container', async () => {
         const mocks = buildMocks({
             currentStartFails: true,

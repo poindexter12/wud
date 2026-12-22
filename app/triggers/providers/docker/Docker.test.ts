@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { ValidationError } from 'joi';
 import Docker, {
+    resetUpdateState,
     reconcileEnv,
     reconcileLabels,
     reconcileCmd,
@@ -3492,6 +3493,146 @@ describe('performUpdate rollback branch', () => {
 
         expect(currentContainer.rename).not.toHaveBeenCalled();
         expect(dockerApi.createContainer).not.toHaveBeenCalled();
+    });
+
+    describe('rolled-back updates and concurrent runs', () => {
+        afterEach(() => {
+            resetUpdateState();
+            docker.configuration = configurationValid;
+        });
+
+        const rolledBackContainer = (overrides = {}) => ({
+            ...gatedContainer(),
+            result: { tag: '4.5.6' },
+            ...overrides,
+        });
+
+        test('should not update again automatically after the same update was rolled back', async () => {
+            docker.configuration = { ...configurationValid, rollback: true };
+            const { dockerApi } = buildGatedMocks({
+                healthStatus: 'unhealthy',
+            });
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({ dockerApi });
+            const rollbackSpy = jest
+                .spyOn(event, 'emitContainerRollback')
+                .mockImplementation(() => {});
+            try {
+                await docker.handleContainerReport({
+                    container: rolledBackContainer(),
+                    changed: true,
+                });
+                expect(dockerApi.createContainer).toHaveBeenCalledTimes(1);
+                expect(rollbackSpy).toHaveBeenCalledTimes(1);
+
+                // The restored container is reported again, under its old id
+                // or a new one: the refused update is not retried.
+                await docker.handleContainerReport({
+                    container: rolledBackContainer(),
+                    changed: true,
+                });
+                await docker.handleContainerReport({
+                    container: rolledBackContainer({ id: 'recreated-id' }),
+                    changed: true,
+                });
+                expect(dockerApi.createContainer).toHaveBeenCalledTimes(1);
+            } finally {
+                watcherSpy.mockRestore();
+                rollbackSpy.mockRestore();
+            }
+        });
+
+        test('should update again automatically when another version is found after a rollback', async () => {
+            docker.configuration = { ...configurationValid, rollback: true };
+            const { dockerApi } = buildGatedMocks({
+                healthStatus: 'unhealthy',
+            });
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({ dockerApi });
+            const rollbackSpy = jest
+                .spyOn(event, 'emitContainerRollback')
+                .mockImplementation(() => {});
+            try {
+                await docker.handleContainerReport({
+                    container: rolledBackContainer(),
+                    changed: true,
+                });
+                await docker.handleContainerReport({
+                    container: rolledBackContainer({
+                        result: { tag: '4.5.7' },
+                    }),
+                    changed: true,
+                });
+                expect(dockerApi.createContainer).toHaveBeenCalledTimes(2);
+            } finally {
+                watcherSpy.mockRestore();
+                rollbackSpy.mockRestore();
+            }
+        });
+
+        test('should still run a rolled-back update when triggered manually', async () => {
+            docker.configuration = { ...configurationValid, rollback: true };
+            const { dockerApi } = buildGatedMocks({
+                healthStatus: 'unhealthy',
+            });
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({ dockerApi });
+            const rollbackSpy = jest
+                .spyOn(event, 'emitContainerRollback')
+                .mockImplementation(() => {});
+            try {
+                await docker.trigger(rolledBackContainer());
+                await docker.trigger(rolledBackContainer());
+                expect(dockerApi.createContainer).toHaveBeenCalledTimes(2);
+            } finally {
+                watcherSpy.mockRestore();
+                rollbackSpy.mockRestore();
+            }
+        });
+
+        test('should refuse a second update of a container while the first is running', async () => {
+            docker.configuration = { ...configurationValid, rollback: true };
+            const { dockerApi } = buildGatedMocks();
+            let releasePull;
+            dockerApi.pull = jest
+                .fn()
+                .mockImplementationOnce(
+                    () =>
+                        new Promise((resolve) => {
+                            releasePull = resolve;
+                        }),
+                )
+                .mockImplementation(() => Promise.resolve());
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({ dockerApi });
+            try {
+                const first = docker.trigger(rolledBackContainer());
+                for (let i = 0; i < 1000 && !releasePull; i += 1) {
+                    await Promise.resolve();
+                }
+                expect(releasePull).toBeDefined();
+                await expect(
+                    docker.trigger(
+                        rolledBackContainer({ id: 'replacement-id' }),
+                    ),
+                ).rejects.toThrow(
+                    'Container container-name is already being updated',
+                );
+                releasePull();
+                await first;
+                expect(dockerApi.createContainer).toHaveBeenCalledTimes(1);
+
+                // Once the first run is over the container can be updated.
+                await docker.trigger(rolledBackContainer());
+                expect(dockerApi.createContainer).toHaveBeenCalledTimes(2);
+            } finally {
+                watcherSpy.mockRestore();
+            }
+        });
     });
 
     test('should defer the old-image prune until after a healthy verdict', async () => {
