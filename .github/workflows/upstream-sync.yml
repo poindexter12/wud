@@ -8,8 +8,10 @@ name: Upstream sync
 #   1. Rebases the patch series (the commits on main that are in no upstream
 #      ref, however many there are) onto that tag and pushes the result as
 #      branch sync/<tag>.
-#   2. Tests that branch and builds its image with fork-image.yml, the same
-#      checks and build a hand-pushed -role.<n> tag gets.
+#   2. Runs the Docker end-to-end suite from ci.yml (scripts/run-e2e-tests.sh)
+#      on that branch, then tests it and builds its image with fork-image.yml,
+#      the same checks and build a hand-pushed -role.<n> tag gets. The
+#      Kubernetes, Nomad and Swarm suites do not gate publishing.
 #   3. If everything passes: publishes ghcr.io/poindexter12/wud:<tag>-role.<n>
 #      (n one more than the highest role number on any tag), tags the commit
 #      with the same name, and moves main to it with a lease. The commits main
@@ -95,8 +97,38 @@ jobs:
           USE_BRANCH: ${{ inputs.use_branch }}
         run: .github/scripts/upstream-sync.sh prepare
 
-  image:
+  # The Docker end-to-end suite, as ci.yml's e2e-test job runs it.
+  e2e:
     needs: prepare
+    if: needs.prepare.outputs.action == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GITLAB_USERNAME: ${{ secrets.GITLAB_USERNAME }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            ui/package-lock.json
+            e2e/package-lock.json
+      - run: |
+          (cd ui && npm ci)
+          (cd e2e && npm ci)
+      - run: ./scripts/run-e2e-tests.sh
+      - if: failure()
+        run: docker logs wud || true
+
+  image:
+    needs: [prepare, e2e]
     if: needs.prepare.outputs.action == 'build'
     permissions:
       contents: read
@@ -129,20 +161,24 @@ jobs:
           .github/scripts/upstream-sync.sh promote
 
   report:
-    needs: [prepare, image, promote]
+    needs: [prepare, e2e, image, promote]
     if: always() && needs.prepare.outputs.action == 'build' && needs.promote.result != 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           BRANCH: ${{ needs.prepare.outputs.branch }}
+          E2E_RESULT: ${{ needs.e2e.result }}
           IMAGE_RESULT: ${{ needs.image.result }}
           PROMOTE_RESULT: ${{ needs.promote.result }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           {
             echo "## Upstream sync did not finish"
-            if [ "$IMAGE_RESULT" != success ]; then
+            if [ "$E2E_RESULT" != success ]; then
+              echo "The Docker end-to-end suite failed on \`$BRANCH\` (see the e2e job)."
+              echo "Nothing was published; \`$TARGET_BRANCH\` is unchanged; \`$BRANCH\` is kept."
+            elif [ "$IMAGE_RESULT" != success ]; then
               echo "Tests or the image build failed on \`$BRANCH\` (see the image / test job)."
               echo "Nothing was published; \`$TARGET_BRANCH\` is unchanged; \`$BRANCH\` is kept."
             else
