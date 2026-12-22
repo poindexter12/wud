@@ -139,6 +139,33 @@ export function isContainerAlreadyStoppedError(err: unknown): boolean {
     );
 }
 
+/**
+ * Return true when a Docker error says the container does not exist.
+ */
+export function isNoSuchContainerError(err: unknown): boolean {
+    const statusCode = (err as { statusCode?: number })?.statusCode;
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    return statusCode === 404 || /no such container/i.test(message);
+}
+
+/**
+ * Return false only when Docker says the container is gone: any other
+ * inspect failure is left to the rollback steps to report.
+ */
+async function containerExists(
+    container: Dockerode.Container,
+): Promise<boolean> {
+    if (typeof container?.inspect !== 'function') {
+        return true;
+    }
+    try {
+        await container.inspect();
+        return true;
+    } catch (e) {
+        return !isNoSuchContainerError(e);
+    }
+}
+
 export interface ReplaceContainerOptions {
     /** The container currently running (the rollback source when archiving). */
     currentContainer: Dockerode.Container;
@@ -164,6 +191,10 @@ export interface ReplaceContainerOptions {
     createNewContainer: (
         options: Dockerode.ContainerCreateOptions,
     ) => Promise<Dockerode.Container>;
+    /** Look a container up by name (used to find the archive again). */
+    findContainer?: (
+        name: string,
+    ) => Dockerode.Container | Promise<Dockerode.Container>;
     /** Archive name builder (injectable for tests). */
     buildArchiveName?: (containerName: string) => string;
     log: Logger;
@@ -181,8 +212,8 @@ interface RollbackStepOptions {
 /**
  * Restore the archived container under its original name.
  *
- * Strictly ordered (S1 stop new, S2 remove new, S3 rename archive back,
- * S4 start restored) so the rollback source is consumed only as the last
+ * Strictly ordered (S0 check the archive still exists, S1 stop new,
+ * S2 remove new, S3 rename archive back, S4 start restored) so the rollback source is consumed only as the last
  * renaming step: a failure aborts before the next step, leaving the
  * container/archive state unchanged (no half-revert).
  */
@@ -226,6 +257,24 @@ async function rollbackToArchive({
         };
     };
 
+    // S0 - make sure the rollback source still exists before the
+    // replacement is touched: without it, removing the replacement would
+    // leave the service with no container at all.
+    let source = opts.currentContainer;
+    if (!(await containerExists(source))) {
+        const byName = await opts.findContainer?.(archiveName);
+        if (byName && (await containerExists(byName))) {
+            source = byName;
+        } else {
+            return fail(
+                'S0',
+                new Error(
+                    `The archived container ${archiveName} no longer exists; the replacement is kept`,
+                ),
+            );
+        }
+    }
+
     // S1 - stop the broken replacement.
     try {
         await newContainer.stop();
@@ -246,15 +295,28 @@ async function rollbackToArchive({
 
     // S3 - restore the archive under the original name (consumes the source).
     try {
-        await opts.currentContainer.rename({ name: containerName });
+        await source.rename({ name: containerName });
     } catch (e) {
-        return fail('S3', e);
+        // The source may have been renamed since S0: look it up by its
+        // archive name once before giving up.
+        try {
+            const byName = isNoSuchContainerError(e)
+                ? await opts.findContainer?.(archiveName)
+                : undefined;
+            if (!byName) {
+                throw e;
+            }
+            await byName.rename({ name: containerName });
+            source = byName;
+        } catch {
+            return fail('S3', e);
+        }
     }
 
     // S4 - restore liveness when it was running before the swap.
     if (opts.wasRunning) {
         try {
-            await opts.currentContainer.start();
+            await source.start();
         } catch (e) {
             return fail('S4', e);
         }
@@ -275,7 +337,7 @@ async function rollbackToArchive({
         durationMs: durationMs(),
         status: 'succeeded',
         archiveName,
-        containerId: opts.currentContainer.id,
+        containerId: source.id,
         ...(cause !== undefined ? { cause } : {}),
     };
 }

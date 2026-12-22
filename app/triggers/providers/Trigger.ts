@@ -469,7 +469,7 @@ class Trigger extends Component {
         return role ? getRoleContainer(container, role) : container;
     }
 
-    private getRoleReport(report: ContainerReport): ContainerReport {
+    protected getRoleReport(report: ContainerReport): ContainerReport {
         const role = this.getTagRole();
         if (!report?.container || !role) {
             return report;
