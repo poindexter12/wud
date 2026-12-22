@@ -200,6 +200,14 @@ To customize how WUD monitors specific containers or workloads (opt-in/opt-out, 
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_TRIGGERATSTART"
+    required={false}
+    type="boolean"
+    defaultValue="true">
+    Whether containers found at startup that are not in the store yet (for example, recreated while WUD was stopped) are reported to the triggers at once. With `false`, WUD records them and leaves their report, and any automatic update, to the next watch.
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_WATCHER_{watcher_name}_WATCHBYDEFAULT"
     required={false}
     type="boolean"

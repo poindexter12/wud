@@ -145,6 +145,7 @@ export interface DockerWatcherConfiguration extends ComponentConfiguration {
     containertags?: ContainerTagRules;
     watchevents: boolean;
     watchatstart: boolean;
+    triggeratstart?: boolean;
     delay?: string;
     delaypatch?: string;
     delayminor?: string;
@@ -490,6 +491,13 @@ export function isContainerToWatch(
 
 export const isContainerIncluded = isContainerToWatch;
 
+/**
+ * Key a container by name and local image, which a recreate keeps.
+ */
+function getRetiredKey(container: Container): string {
+    return `${container.name}\u0000${container.image?.id || container.image?.tag?.value || ''}`;
+}
+
 export type StoreReconcileReason = 'startup' | 'reconnect';
 
 /**
@@ -513,6 +521,16 @@ export class Docker extends Watcher {
     private storeReconcilePromise?: Promise<void>;
     private pendingStoreReconcileReason?: StoreReconcileReason;
     private readonly pendingTagRenames = new Map<string, symbol>();
+    /**
+     * The last store row of each container name and image, kept when the
+     * row is deleted: a container recreated under the same name on the same
+     * image (by a rollback, a redeploy or by hand) gets a new id, and is
+     * compared with this row instead of being reported as new.
+     */
+    private readonly retiredContainers = new Map<string, Container>();
+    /** Changes held back by a deferred report, by container id. */
+    private readonly deferredChanges = new Map<string, boolean>();
+
     private readonly tagPolicyVersions = new Map<string, symbol>();
     private readonly tagPolicyListings = new Set<Map<string, symbol>>();
     private readonly inspectedTagPolicies = new WeakMap<
@@ -901,6 +919,7 @@ export class Docker extends Watcher {
             }),
             watchevents: this.joi.boolean().default(true),
             watchatstart: this.joi.boolean().default(true),
+            triggeratstart: this.joi.boolean().default(true),
             ...createDelayConfigurationSchema(this.joi),
             exclude: this.joi.string().optional(),
             include: this.joi.string().optional(),
@@ -1480,8 +1499,18 @@ export class Docker extends Watcher {
                 this.log.info(
                     `Reconciling active container ${containerId} missing from store during ${reason} reconciliation`,
                 );
-                const report = await this.reconcileContainer(containerId);
-                if (report) {
+                // TRIGGERATSTART=false: record what is found at startup,
+                // and leave its report (and any trigger it would fire) to
+                // the next watch.
+                const deferReport =
+                    reason === 'startup' &&
+                    this.configuration.triggeratstart === false;
+                const report = deferReport
+                    ? await this.reconcileContainer(containerId, {
+                          deferReport,
+                      })
+                    : await this.reconcileContainer(containerId);
+                if (report && !deferReport) {
                     reconciledReports.push(report);
                 }
             }
@@ -1673,8 +1702,12 @@ export class Docker extends Watcher {
     async pruneContainerFromStore(containerId: string): Promise<void> {
         const found = storeContainer.getContainer(containerId);
         if (found) {
+            if (found.name && !isRollbackArchive(found.name)) {
+                this.retiredContainers.set(getRetiredKey(found), found);
+            }
             storeContainer.deleteContainer(containerId);
         }
+        this.deferredChanges.delete(containerId);
         this.forgetTagPolicy(containerId);
     }
 
@@ -1841,7 +1874,11 @@ export class Docker extends Watcher {
             return undefined;
         }
 
-        const containerReport = await this.checkContainer(containerWithImage);
+        const containerReport = options?.deferReport
+            ? await this.checkContainer(containerWithImage, {
+                  deferReport: true,
+              })
+            : await this.checkContainer(containerWithImage);
 
         if (this.isContainerDestroyed(containerId)) {
             this.log.info(
@@ -2242,7 +2279,10 @@ export class Docker extends Watcher {
     /**
      * Watch a Container.
      */
-    protected async checkContainer(container: Container) {
+    protected async checkContainer(
+        container: Container,
+        options: { deferReport?: boolean } = {},
+    ) {
         const abortReport = (report: ContainerReport): ContainerReport => {
             this.abortedContainerReports.add(report);
             return report;
@@ -2323,9 +2363,13 @@ export class Docker extends Watcher {
             if (this.hasDifferentTagPolicy(container, latest)) {
                 this.tagPolicyVersions.set(container.id, Symbol());
             }
-            const containerReport =
-                this.mapContainerToContainerReport(containerWithResult);
-            event.emitContainerReport(containerReport);
+            const containerReport = this.mapContainerToContainerReport(
+                containerWithResult,
+                options,
+            );
+            if (!options.deferReport) {
+                event.emitContainerReport(containerReport);
+            }
             return containerReport;
         } catch (e: any) {
             const errorMessage = formatErrorMessage(e);
@@ -3662,7 +3706,10 @@ export class Docker extends Watcher {
     /**
      * Process a Container with result and map to a containerReport.
      */
-    mapContainerToContainerReport(containerWithResult: Container) {
+    mapContainerToContainerReport(
+        containerWithResult: Container,
+        options: { deferReport?: boolean } = {},
+    ) {
         // One-shot mode: stateless, no store read/write.
         // changed === updateAvailable ("update available right now").
         if (isOneshot()) {
@@ -3691,6 +3738,34 @@ export class Docker extends Watcher {
             containerReport.container =
                 storeContainer.insertContainer(containerWithResult);
             containerReport.changed = true;
+            // The same name seen before under another id: report only what
+            // changed since, as for a container already in the store.
+            const retired = containerWithResult.name
+                ? this.retiredContainers.get(getRetiredKey(containerWithResult))
+                : undefined;
+            if (retired) {
+                const resultChanged =
+                    retired.result?.tag !==
+                        containerReport.container.result?.tag ||
+                    retired.result?.digest !==
+                        containerReport.container.result?.digest ||
+                    retired.result?.created !==
+                        containerReport.container.result?.created;
+                containerReport.changed =
+                    (resultChanged ||
+                        hasTransitionedOutOfCooldown(
+                            retired,
+                            containerReport.container,
+                        )) &&
+                    Boolean(containerReport.container.updateAvailable);
+            }
+            if (options.deferReport) {
+                this.deferredChanges.set(
+                    containerWithResult.id,
+                    containerReport.changed,
+                );
+                containerReport.changed = false;
+            }
 
             // Found in DB? => update it
         } else {
@@ -3709,8 +3784,13 @@ export class Docker extends Watcher {
                 containerInDb.resultChanged &&
                 containerInDb.resultChanged(containerReport.container),
             );
+            const deferredChange =
+                this.deferredChanges.get(containerWithResult.id) === true;
+            this.deferredChanges.delete(containerWithResult.id);
             containerReport.changed =
-                (resultChanged || transitionedOutOfCooldown) &&
+                (resultChanged ||
+                    transitionedOutOfCooldown ||
+                    deferredChange) &&
                 isUpdateAvailable;
         }
         return containerReport;

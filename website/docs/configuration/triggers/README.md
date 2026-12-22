@@ -103,7 +103,7 @@ In addition to provider-specific settings, all triggers support the following co
     required={false}
     type="boolean"
     defaultValue="true">
-    Execute trigger only once per detected update (prevents duplicate alerts on consecutive runs)
+    Execute trigger only once per detected update (prevents duplicate alerts on consecutive runs). A Docker container recreated under the same name on the same image, with a new id, keeps this state while WUD runs.
   </ConfigOption>
 
   <ConfigOption
