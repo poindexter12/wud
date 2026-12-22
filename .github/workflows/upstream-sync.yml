@@ -1,0 +1,188 @@
+name: Upstream sync
+
+# Fork only. Keeps this fork's patch series on top of upstream releases.
+#
+# Daily, or when run by hand, this looks for the newest upstream release tag
+# (X.Y.Z on getwud/wud) that main does not contain yet, and then:
+#
+#   1. Rebases the patch series (the commits on main that are in no upstream
+#      ref, however many there are) onto that tag and pushes the result as
+#      branch sync/<tag>.
+#   2. Runs the Docker end-to-end suite from ci.yml (scripts/run-e2e-tests.sh)
+#      on that branch, then tests it and builds its image with fork-image.yml,
+#      the same checks and build a hand-pushed -role.<n> tag gets. The
+#      Kubernetes, Nomad and Swarm suites do not gate publishing.
+#   3. If everything passes: publishes ghcr.io/poindexter12/wud:<tag>-role.<n>
+#      (n one more than the highest role number on any tag), tags the commit
+#      with the same name, and moves main to it with a lease. The commits main
+#      pointed at before stay reachable through their own -role.<n> tags.
+#
+# When the rebase conflicts or a check fails, the run fails (GitHub's
+# failed-run notification is the alert) and its summary says which commit and
+# files conflicted or which check broke. sync/<tag> is kept for fixing by
+# hand; for a conflict it holds the tag plus the commits that applied. main
+# and the published images are left as they were.
+#
+# A tag is tried once: if main contains it, or sync/<tag> exists, the daily run
+# skips it. To try again, delete the branch or run this workflow by hand with
+# `force` (redo the rebase). After fixing a conflict on sync/<tag> by hand, run
+# it with `tag` and `use_branch` to test, publish and promote that branch as is.
+# Only release tags are followed, not every upstream commit on main.
+#
+# Publishing deploys nothing. An image is used only once someone pins its
+# digest where it is deployed, which is a separate, manual change elsewhere.
+#
+# Pushes use the workflow token. That token may not push commits that change
+# files under .github/workflows/; when an upstream release changes one, the
+# push of sync/<tag> is refused and the run fails before publishing anything.
+# A fine-grained token for this repository only (Contents and Workflows: read
+# and write) in the UPSTREAM_SYNC_TOKEN secret lifts that. Pushes made with it
+# also start ci.yml on the sync branch and main, and fork-image.yml on the new
+# tag, which finds the image already published and leaves it alone.
+#
+# Branches other than main and sync/* are never touched.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to sync to (default newest X.Y.Z release)
+        type: string
+        default: ''
+      force:
+        description: Redo the rebase even if sync/<tag> already exists
+        type: boolean
+        default: false
+      use_branch:
+        description: Test and publish the existing sync/<tag> as it is, without rebasing
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/getwud/wud.git
+  TARGET_BRANCH: main
+  SYNC_PREFIX: sync/
+
+jobs:
+  prepare:
+    if: github.repository == 'poindexter12/wud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      action: ${{ steps.sync.outputs.action }}
+      tag: ${{ steps.sync.outputs.tag }}
+      branch: ${{ steps.sync.outputs.branch }}
+      sha: ${{ steps.sync.outputs.sha }}
+      target_sha: ${{ steps.sync.outputs.target_sha }}
+      image_tag: ${{ steps.sync.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+      - id: sync
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+          USE_BRANCH: ${{ inputs.use_branch }}
+        run: .github/scripts/upstream-sync.sh prepare
+
+  # The Docker end-to-end suite, as ci.yml's e2e-test job runs it.
+  e2e:
+    needs: prepare
+    if: needs.prepare.outputs.action == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GITLAB_USERNAME: ${{ secrets.GITLAB_USERNAME }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            ui/package-lock.json
+            e2e/package-lock.json
+      - run: |
+          (cd ui && npm ci)
+          (cd e2e && npm ci)
+      - run: ./scripts/run-e2e-tests.sh
+      - if: failure()
+        run: docker logs wud || true
+
+  image:
+    needs: [prepare, e2e]
+    if: needs.prepare.outputs.action == 'build'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/fork-image.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      tag: ${{ needs.prepare.outputs.image_tag }}
+
+  promote:
+    needs: [prepare, image]
+    if: needs.image.outputs.digest != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+      - env:
+          SYNC_SHA: ${{ needs.prepare.outputs.sha }}
+          TARGET_SHA: ${{ needs.prepare.outputs.target_sha }}
+          IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          echo "## Published \`ghcr.io/poindexter12/wud:$IMAGE_TAG@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Nothing is deployed until that digest is pinned where it runs." >> "$GITHUB_STEP_SUMMARY"
+          .github/scripts/upstream-sync.sh promote
+
+  report:
+    needs: [prepare, e2e, image, promote]
+    if: always() && needs.prepare.outputs.action == 'build' && needs.promote.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          IMAGE_RESULT: ${{ needs.image.result }}
+          PROMOTE_RESULT: ${{ needs.promote.result }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+        run: |
+          {
+            echo "## Upstream sync did not finish"
+            if [ "$E2E_RESULT" != success ]; then
+              echo "The Docker end-to-end suite failed on \`$BRANCH\` (see the e2e job)."
+              echo "Nothing was published; \`$TARGET_BRANCH\` is unchanged; \`$BRANCH\` is kept."
+            elif [ "$IMAGE_RESULT" != success ]; then
+              echo "Tests or the image build failed on \`$BRANCH\` (see the image / test job)."
+              echo "Nothing was published; \`$TARGET_BRANCH\` is unchanged; \`$BRANCH\` is kept."
+            else
+              echo "Promoting failed (see the promote job); \`$BRANCH\` is kept."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
