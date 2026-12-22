@@ -24,3 +24,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [WATCHER] Prevent false digest updates after a temporary failure to resolve the local manifest in Docker, Swarm, Kubernetes, and Nomad.
 - 🐛 [WATCHER] Keep the stored containers of the other watchers of the same Docker host, so that their updates are not reported again after a restart
 - 🐛 [TRIGGER] Do not update a container again to an image that was just rolled back (remembered by container name, so a recreate with a new id does not forget it), run one update of a container at a time, and keep the replacement when the archived container is gone instead of leaving the service with no container
+- 🐛 [WATCHER] Compare a container recreated under the same name on the same image with its previous state, so that a rollback, a redeploy or a manual recreate does not report the same update again
+- 🚀 [WATCHER] Add `TRIGGERATSTART` to record containers found at startup without reporting them to the triggers until the next watch

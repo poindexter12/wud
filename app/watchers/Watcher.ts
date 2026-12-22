@@ -72,6 +72,11 @@ export interface ReconcileOptions {
     oldContainerId?: string;
     /** Force image inspection even if record exists in store */
     forceRefresh?: boolean;
+    /**
+     * Record the container without emitting its report: a change it carries
+     * is reported at its next watch instead.
+     */
+    deferReport?: boolean;
 }
 
 export interface ContainerReport {

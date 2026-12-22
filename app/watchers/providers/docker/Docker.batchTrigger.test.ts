@@ -421,4 +421,117 @@ describe('Docker reconciliation & event batch trigger dispatch (#1657)', () => {
             'c-race-2',
         ]);
     });
+
+    // The same local image under a new container id.
+    const recreated = (
+        previous: ReturnType<typeof makeMockContainerInfo>,
+        id: string,
+    ) => {
+        const next = makeMockContainerInfo(id, 'svc');
+        next.listInfo.ImageID = previous.listInfo.ImageID;
+        next.inspectInfo.Image = previous.inspectInfo.Image;
+        next.imageInspectInfo = previous.imageInspectInfo;
+        return next;
+    };
+
+    const startEvent = (id: string) =>
+        Buffer.from(JSON.stringify({ Action: 'start', id }));
+    const destroyEvent = (id: string) =>
+        Buffer.from(JSON.stringify({ Action: 'destroy', Actor: { ID: id } }));
+
+    test('a container recreated under its name with the same pending update is not reported again', async () => {
+        const first = makeMockContainerInfo('c-recreate-1', 'svc');
+        configureContainers([first]);
+        await docker.onDockerEvent(startEvent('c-recreate-1'));
+        await event.waitForPendingEvents();
+        expect(simpleTrigger.simpleCalls).toHaveLength(1);
+
+        // Recreated by hand or by a deploy: same name, same image, new id.
+        await docker.onDockerEvent(destroyEvent('c-recreate-1'));
+        const second = recreated(first, 'c-recreate-2');
+        configureContainers([second]);
+        await docker.onDockerEvent(startEvent('c-recreate-2'));
+        await event.waitForPendingEvents();
+
+        expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        expect(batchTrigger.batchCalls).toHaveLength(1);
+    });
+
+    test('a recreated container with another pending update is reported', async () => {
+        const first = makeMockContainerInfo('c-other-1', 'svc');
+        configureContainers([first]);
+        await docker.onDockerEvent(startEvent('c-other-1'));
+        await event.waitForPendingEvents();
+
+        await docker.onDockerEvent(destroyEvent('c-other-1'));
+        const second = recreated(first, 'c-other-2');
+        configureContainers([second]);
+        const ghcr = jest.mocked(registry.getRegistries)().ghcr as unknown as {
+            getTags: jest.Mock;
+        };
+        ghcr.getTags.mockResolvedValue(['1.0.0', '2.0.0', '3.0.0']);
+        await docker.onDockerEvent(startEvent('c-other-2'));
+        await event.waitForPendingEvents();
+
+        expect(simpleTrigger.simpleCalls).toHaveLength(2);
+        expect(simpleTrigger.simpleCalls[1].result?.tag).toBe('3.0.0');
+    });
+
+    test('a container restored by a rollback is not reported again', async () => {
+        const original = makeMockContainerInfo('c-orig', 'svc');
+        configureContainers([original]);
+        await docker.onDockerEvent(startEvent('c-orig'));
+        await event.waitForPendingEvents();
+        expect(simpleTrigger.simpleCalls).toHaveLength(1);
+
+        // The trigger archives the original and starts a replacement on the
+        // new image: its start event supersedes the original's row.
+        const replacement = makeMockContainerInfo(
+            'c-new',
+            'svc',
+            'ghcr.io/example/demo:2.0.0',
+        );
+        configureContainers([replacement]);
+        await docker.onDockerEvent(startEvent('c-new'));
+        await event.waitForPendingEvents();
+
+        // The replacement fails its health gate: it is removed and the
+        // original is renamed back and reconciled by the trigger.
+        await docker.onDockerEvent(destroyEvent('c-new'));
+        configureContainers([original]);
+        await docker.reconcileContainer('c-orig', { forceRefresh: true });
+        await event.waitForPendingEvents();
+
+        expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        expect(batchTrigger.batchCalls).toHaveLength(1);
+    });
+
+    test('TRIGGERATSTART=false records containers found at startup and reports them at the next watch', async () => {
+        docker.configuration.triggeratstart = false;
+        const web = makeMockContainerInfo('c-defer-1', 'web');
+        configureContainers([web]);
+
+        await docker.reconcileStoreContainers('startup');
+        await event.waitForPendingEvents();
+
+        expect(simpleTrigger.simpleCalls).toHaveLength(0);
+        expect(batchTrigger.batchCalls).toHaveLength(0);
+
+        await docker.watchFromCron();
+        await event.waitForPendingEvents();
+
+        expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        expect(simpleTrigger.simpleCalls[0].id).toBe('c-defer-1');
+        expect(batchTrigger.batchCalls).toHaveLength(1);
+
+        await docker.watchFromCron();
+        await event.waitForPendingEvents();
+
+        expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        expect(batchTrigger.batchCalls).toHaveLength(1);
+    });
+
+    test('TRIGGERATSTART defaults to reporting containers found at startup', async () => {
+        expect(docker.configuration.triggeratstart).toBe(true);
+    });
 });
