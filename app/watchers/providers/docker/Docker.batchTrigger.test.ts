@@ -534,4 +534,107 @@ describe('Docker reconciliation & event batch trigger dispatch (#1657)', () => {
     test('TRIGGERATSTART defaults to reporting containers found at startup', async () => {
         expect(docker.configuration.triggeratstart).toBe(true);
     });
+
+    describe('cool-down released after a delay change and a restart', () => {
+        const HOUR = 3600 * 1000;
+
+        // Recreate the watcher on the same store with another configuration.
+        async function restartWatcher(configuration: Record<string, unknown>) {
+            await docker.deregisterComponent();
+            docker = new Docker();
+            jest.spyOn(docker, 'initWatcher').mockImplementation(() => {
+                docker.dockerApi = dockerApi as unknown as Docker['dockerApi'];
+            });
+            await docker.register('watcher', 'docker', 'local', {
+                watchatstart: false,
+                watchevents: false,
+                ...configuration,
+            });
+            await docker.reconcileStoreContainers('startup');
+        }
+
+        async function watch() {
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+        }
+
+        test('an update held under 1d is reported once after the delay is lowered to 0s and WUD restarts', async () => {
+            configureContainers([makeMockContainerInfo('c-cd-1', 'prowlarr')]);
+            await restartWatcher({ delay: '1d', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(0);
+
+            await restartWatcher({ delay: '0s', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+            expect(simpleTrigger.simpleCalls[0].result?.tag).toBe('2.0.0');
+
+            await watch();
+            await restartWatcher({ delay: '0s', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+
+        test('an update held under 1d is reported once after the delay is lowered to 1h and the hour has passed', async () => {
+            configureContainers([makeMockContainerInfo('c-cd-2', 'prowlarr')]);
+            await restartWatcher({ delay: '1d', delayfrom: 'detected' });
+            await watch();
+
+            await restartWatcher({ delay: '1h', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(0);
+
+            const now = Date.now();
+            jest.spyOn(Date, 'now').mockReturnValue(now + 2 * HOUR);
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+
+            await restartWatcher({ delay: '1h', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+
+        test('an update held under 1h and raised to 1d is reported once after the day', async () => {
+            configureContainers([makeMockContainerInfo('c-cd-3', 'prowlarr')]);
+            await restartWatcher({ delay: '1h', delayfrom: 'detected' });
+            await watch();
+
+            await restartWatcher({ delay: '1d', delayfrom: 'detected' });
+            const now = Date.now();
+            const clock = jest.spyOn(Date, 'now');
+            clock.mockReturnValue(now + 2 * HOUR);
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(0);
+
+            clock.mockReturnValue(now + 25 * HOUR);
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+
+        test('a released update is not reported again when the delay is raised afterwards', async () => {
+            configureContainers([makeMockContainerInfo('c-cd-4', 'prowlarr')]);
+            await restartWatcher({ delay: '0s', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+
+            await restartWatcher({ delay: '1d', delayfrom: 'detected' });
+            await watch();
+            const now = Date.now();
+            jest.spyOn(Date, 'now').mockReturnValue(now + 25 * HOUR);
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+
+        test('control: an update never held by a cool-down is not reported again after a restart', async () => {
+            configureContainers([makeMockContainerInfo('c-cd-5', 'prowlarr')]);
+            await restartWatcher({});
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+
+            await watch();
+            await restartWatcher({});
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+    });
 });

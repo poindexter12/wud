@@ -246,6 +246,8 @@ export interface Container {
     checkedAt?: string;
     updatedAt?: string;
     persistedUpdateAvailable?: boolean;
+    /** Whether a cool-down held the stored result back (store only). */
+    cooldownState?: 'held' | 'released';
 }
 
 /**
@@ -448,6 +450,7 @@ const schema = joi.object({
     checkedAt: joi.string().allow(null, '').optional(),
     updatedAt: joi.string().allow(null, '').optional(),
     persistedUpdateAvailable: joi.boolean().optional(),
+    cooldownState: joi.string().valid('held', 'released').optional(),
 });
 
 const CHANGELOG_LABEL_KEYS = [
@@ -1524,6 +1527,14 @@ export function validate(container: any): Container {
             value: containerValidated.updatedAt,
         });
     }
+    if (containerValidated.cooldownState !== undefined) {
+        Object.defineProperty(containerValidated, 'cooldownState', {
+            enumerable: false,
+            writable: true,
+            configurable: true,
+            value: containerValidated.cooldownState,
+        });
+    }
     if (containerValidated.persistedUpdateAvailable !== undefined) {
         Object.defineProperty(containerValidated, 'persistedUpdateAvailable', {
             enumerable: false,
@@ -1543,6 +1554,11 @@ export function validate(container: any): Container {
  * 2. When containerInDb has dynamic getters, checking whether containerInDb was checked/updated
  *    while cooldown was still active (checkedAt / updatedAt < coolingDownUntil).
  * 3. Checking whether update was previously marked as unavailable in DB (persistedUpdateAvailable === false).
+ * 4. The stored cool-down state of the result, when known, takes over: a
+ *    result that a cool-down (or a snooze) held back and no watch has
+ *    reported since is released once, whatever the delay is now, so lowering
+ *    the delay (or recreating WUD with a shorter one) does not lose it; a
+ *    result already reported is not reported again.
  */
 export function hasTransitionedOutOfCooldown(
     containerInDb: Container,
@@ -1550,6 +1566,15 @@ export function hasTransitionedOutOfCooldown(
 ): boolean {
     const isUpdateAvailable = Boolean(containerWithResult.updateAvailable);
     if (!isUpdateAvailable) {
+        return false;
+    }
+    // The stored state, when known, decides: a held result is released
+    // once, and a released one is not reported again when a delay raised
+    // afterwards ends.
+    if (containerInDb.cooldownState === 'held') {
+        return true;
+    }
+    if (containerInDb.cooldownState === 'released') {
         return false;
     }
 

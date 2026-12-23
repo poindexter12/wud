@@ -112,6 +112,9 @@ export const containerResultsHistory = sqliteTable(
             NonNullable<ContainerResult['roles']>
         >(),
         preloaded: integer('preloaded', { mode: 'boolean' }),
+        // 'held' while a cool-down holds this result back, 'released' once a
+        // watch has reported it available (fork only)
+        cooldownState: text('cooldown_state'),
         updateAvailable: integer('update_available', { mode: 'boolean' })
             .notNull()
             .default(false),

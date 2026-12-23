@@ -130,6 +130,12 @@ function buildContainerFromRows(
             raw.updateAvailable = Boolean(historyRow.updateAvailable);
             raw.persistedUpdateAvailable = Boolean(historyRow.updateAvailable);
         }
+        if (
+            historyRow.cooldownState === 'held' ||
+            historyRow.cooldownState === 'released'
+        ) {
+            raw.cooldownState = historyRow.cooldownState;
+        }
         if (historyRow.updateKind) {
             raw.updateKind = {
                 kind: historyRow.updateKind,
@@ -300,6 +306,54 @@ function stampRoleDetections(container: Container, previous?: Container) {
 }
 
 /**
+ * Cool-down state of a result seen for the first time: held while a
+ * cool-down holds it back, released when it is available at once.
+ */
+function getNewCooldownState(container: Container): 'held' | 'released' | null {
+    if (container.isCoolingDown || container.isSnoozed) {
+        return container.updateAvailable ? 'released' : 'held';
+    }
+    return container.updateAvailable ? 'released' : null;
+}
+
+/**
+ * Cool-down state of a stored result written again. Only a watch, whose
+ * report says the update is available, releases a held result: other writes
+ * (label or status changes, a startup sweep) keep it held even when the
+ * delay that held it has since been lowered.
+ */
+function getNextCooldownState(
+    container: Container,
+    previous: string | null | undefined,
+    watched: boolean,
+): 'held' | 'released' | null {
+    if (container.isCoolingDown) {
+        return previous === 'released' ? 'released' : 'held';
+    }
+    // A snooze holds an update back until it ends, even one already
+    // reported: its end reports it again.
+    if (container.isSnoozed && !container.updateAvailable) {
+        return 'held';
+    }
+    if (watched && container.updateAvailable) {
+        return 'released';
+    }
+    return previous === 'held' || previous === 'released' ? previous : null;
+}
+
+function setCooldownState(
+    container: Container,
+    state: 'held' | 'released' | null,
+): void {
+    Object.defineProperty(container, 'cooldownState', {
+        enumerable: false,
+        writable: true,
+        configurable: true,
+        value: state ?? undefined,
+    });
+}
+
+/**
  * Insert new Container.
  */
 export function insertContainer(container: any): Container {
@@ -362,6 +416,8 @@ export function insertContainer(container: any): Container {
     if (containerToSave.result || containerToSave.error) {
         stampDetection(containerToSave);
         stampRoleDetections(containerToSave);
+        const cooldownState = getNewCooldownState(containerToSave);
+        setCooldownState(containerToSave, cooldownState);
         db.insert(schema.containerResultsHistory)
             .values({
                 containerId: containerToSave.id,
@@ -374,6 +430,7 @@ export function insertContainer(container: any): Container {
                 candidates: containerToSave.result?.candidates,
                 roles: containerToSave.result?.roles,
                 preloaded: containerToSave.result?.preloaded ?? null,
+                cooldownState,
                 updateAvailable: containerToSave.updateAvailable,
                 updateKind: containerToSave.updateKind?.kind,
                 localValue: containerToSave.updateKind?.localValue,
@@ -393,7 +450,7 @@ export function insertContainer(container: any): Container {
  */
 export function updateContainer(
     container: any,
-    options?: { refreshLabels: boolean },
+    options?: { refreshLabels?: boolean; watched?: boolean },
 ): Container {
     const containerToReturn = validateContainer(container);
     const db = getDb();
@@ -583,6 +640,12 @@ export function updateContainer(
 
             // Same result: keep the first detection time (stamp it now if the row has none)
             stampDetection(containerToReturn, latestHistory.detectedAt);
+            const cooldownState = getNextCooldownState(
+                containerToReturn,
+                latestHistory.cooldownState,
+                options?.watched === true,
+            );
+            setCooldownState(containerToReturn, cooldownState);
             // Simply update checked_at on the existing record, and keep result metadata and updateAvailable in sync
             db.update(schema.containerResultsHistory)
                 .set({
@@ -594,6 +657,7 @@ export function updateContainer(
                     candidates: containerToReturn.result?.candidates ?? null,
                     roles: containerToReturn.result?.roles ?? null,
                     preloaded: preloadedToPersist,
+                    cooldownState,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
                     localValue: containerToReturn.updateKind?.localValue,
@@ -623,6 +687,8 @@ export function updateContainer(
             ) {
                 delete containerToReturn.result.preloaded;
             }
+            const cooldownState = getNewCooldownState(containerToReturn);
+            setCooldownState(containerToReturn, cooldownState);
             const preloadedToInsert =
                 containerToReturn.updateAvailable === true
                     ? (containerToReturn.result?.preloaded ?? null)
@@ -640,6 +706,7 @@ export function updateContainer(
                     candidates: containerToReturn.result?.candidates,
                     roles: containerToReturn.result?.roles,
                     preloaded: preloadedToInsert,
+                    cooldownState,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
                     localValue: containerToReturn.updateKind?.localValue,

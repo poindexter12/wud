@@ -5467,6 +5467,7 @@ describe('Docker Watcher', () => {
             expect(result.changed).toBe(true);
             expect(storeContainer.updateContainer).toHaveBeenCalledWith(
                 container,
+                { watched: true },
             );
         });
 

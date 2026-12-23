@@ -1421,8 +1421,10 @@ export class Kubernetes extends Watcher {
                 storeContainer.insertContainer(containerWithResult);
             containerReport.changed = true;
         } else {
-            containerReport.container =
-                storeContainer.updateContainer(containerWithResult);
+            containerReport.container = storeContainer.updateContainer(
+                containerWithResult,
+                { watched: true },
+            );
             // Evaluate the stored container: the store carries state the
             // watcher does not compute, such as the first detection time.
             const isUpdateAvailable = Boolean(

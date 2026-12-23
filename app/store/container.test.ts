@@ -853,8 +853,8 @@ describe('Container Store (SQLite)', () => {
             ),
         ).toBe(true);
 
-        // 3. Store updates the container with the new result
-        container.updateContainer(validatedWithResult);
+        // 3. The watch stores the container with the new result
+        container.updateContainer(validatedWithResult, { watched: true });
 
         // 4. On subsequent check, container in DB has updated checkedAt and updateAvailable: true
         const inDbAfterUpdate = container.getContainer(
@@ -867,6 +867,33 @@ describe('Container Store (SQLite)', () => {
                 validatedWithResult,
             ),
         ).toBe(false);
+    });
+
+    test('a result held by a cool-down stays held through writes that are not watches', () => {
+        const detectedAt = new Date(Date.now() - 3600 * 1000).toISOString();
+        const held = {
+            ...sampleContainer,
+            id: 'container-cooldown-held',
+            delay: '1d',
+            delayFrom: 'detected',
+            result: { tag: '2.0.0', detectedAt },
+        };
+        container.insertContainer(held);
+        expect(
+            container.getContainer('container-cooldown-held')?.cooldownState,
+        ).toBe('held');
+
+        // The delay is lowered: a label refresh writes the row, the update
+        // is available, but no watch has reported it yet.
+        container.updateContainer({ ...held, delay: '0s' });
+        const afterRefresh = container.getContainer('container-cooldown-held');
+        expect(afterRefresh?.updateAvailable).toBe(true);
+        expect(afterRefresh?.cooldownState).toBe('held');
+
+        container.updateContainer({ ...held, delay: '0s' }, { watched: true });
+        expect(
+            container.getContainer('container-cooldown-held')?.cooldownState,
+        ).toBe('released');
     });
 
     test('insertContainer and updateContainer should persist update candidates per kind', () => {

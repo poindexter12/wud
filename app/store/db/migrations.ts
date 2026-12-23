@@ -201,6 +201,26 @@ export const migrations: Migration[] = [
         name: '1012_fork_result_roles',
         sql: [`ALTER TABLE container_results_history ADD COLUMN roles TEXT;`],
     },
+    {
+        // Fork only. Mark the latest result of each container that has a
+        // candidate but is not available (held by a cool-down or a snooze)
+        // so that its release is reported whatever the delay is by then.
+        id: 1013,
+        name: '1013_fork_result_cooldown_state',
+        sql: [
+            `ALTER TABLE container_results_history ADD COLUMN cooldown_state TEXT;`,
+            `UPDATE container_results_history SET cooldown_state = 'held'
+             WHERE update_available = 0
+               AND error_message IS NULL
+               AND id IN (SELECT MAX(id) FROM container_results_history GROUP BY container_id)
+               AND EXISTS (
+                   SELECT 1 FROM container_images i
+                   WHERE i.container_id = container_results_history.container_id
+                     AND ((container_results_history.tag IS NOT NULL AND container_results_history.tag != i.tag_value)
+                          OR (container_results_history.digest IS NOT NULL AND i.digest_value IS NOT NULL AND container_results_history.digest != i.digest_value))
+               );`,
+        ],
+    },
 ];
 
 export function runMigrations(sqlite: Database.Database) {
