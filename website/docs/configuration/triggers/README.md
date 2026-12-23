@@ -172,7 +172,7 @@ In addition to provider-specific settings, all triggers support the following co
     type="enum"
     required={false}
     defaultValue="all"
-    supported="`all`, `major`, `major-only`, `minor`, `minor-only`, `patch`">
+    supported="`all`, `major`, `major-only`, `minor`, `minor-only`, `patch`, `patch-only`">
     Minimum semver version bump required to fire the trigger
   </ConfigOption>
 </ConfigList>
@@ -184,7 +184,8 @@ In addition to provider-specific settings, all triggers support the following co
 - **`major-only`**: Executes the trigger only for `major` semver updates.
 - **`minor`**: Executes the trigger for `minor` or `patch` semver updates.
 - **`minor-only`**: Executes the trigger only for `minor` semver updates.
-- **`patch`**: Executes the trigger only for `patch` semver updates.
+- **`patch`**: Executes the trigger for `patch` semver updates and smaller changes (pre-releases, rebuilds).
+- **`patch-only`**: Executes the trigger only for `patch` semver updates.
 
 The threshold is compared with the newest version matching the tag filters of the container. To keep applying minor and patch versions while a new major is available, see [Different Filters for Notifications and Updates](../watchers/labels.md#different-filters-for-notifications-and-updates).
 

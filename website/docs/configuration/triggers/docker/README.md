@@ -378,6 +378,10 @@ WUD distinguishes two cases when validating the replacement:
   `ROLLBACKGRACE` ms. It is accepted only if it is still running at the end of
   the grace period; a crash during the grace period rolls back.
 
+`ROLLBACKMODENOHEALTH` goes by whether the replacement declares a
+`HEALTHCHECK` (its own or its image's; `NONE` counts as none), whatever the
+check finds: a container without one that exits at once is in that mode too.
+
 In both cases a restart loop counts as a crash: the container restarting
 (`State.Restarting`) or its restart count rising during the check.
 

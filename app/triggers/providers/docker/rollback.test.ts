@@ -286,7 +286,10 @@ describe('rollback mode', () => {
         let call = 0;
         return () => {
             call += 1;
-            return Promise.resolve({ State: { Running: call < 2 } });
+            return Promise.resolve({
+                Config: {},
+                State: { Running: call < 2 },
+            });
         };
     };
 
@@ -320,6 +323,7 @@ describe('rollback mode', () => {
         const mocks = buildMocks({
             newInspect: () =>
                 Promise.resolve({
+                    Config: { Healthcheck: { Test: ['CMD', 'true'] } },
                     State: { Running: true, Health: { Status: 'unhealthy' } },
                 }),
         });
@@ -347,6 +351,92 @@ describe('rollback mode', () => {
         );
         expect(outcome.rolledBack).toBe(true);
         expect(outcome.reason).toEqual('crashed');
+    });
+
+    const noHealthNotify = {
+        ...gate,
+        mode: 'rollback',
+        noHealthMode: 'notify',
+    };
+    const withHealthcheck = (state) => () =>
+        Promise.resolve({
+            Config: { Healthcheck: { Test: ['CMD', 'true'] } },
+            State: state,
+        });
+    const expectKeptAndFailed = (outcome, mocks) => {
+        expect(outcome.rolledBack).toBe(false);
+        expect(outcome.status).toEqual('failed');
+        expect(outcome.reason).toEqual('crashed');
+        expect(mocks.newContainer.remove).not.toHaveBeenCalled();
+        expect(mocks.currentContainer.start).not.toHaveBeenCalled();
+    };
+
+    test('no healthcheck under the notify default: an instant crash is kept and reported', async () => {
+        const mocks = buildMocks({
+            newInspect: () =>
+                Promise.resolve({
+                    Config: {},
+                    State: { Running: false, ExitCode: 1 },
+                }),
+        });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { gate: noHealthNotify }),
+        );
+        expectKeptAndFailed(outcome, mocks);
+    });
+
+    test('no healthcheck under the notify default: a crash before the first inspect is kept and reported', async () => {
+        let call = 0;
+        const mocks = buildMocks({
+            newInspect: () => {
+                call += 1;
+                // Created (not started yet), then gone from view once, then exited.
+                if (call === 1) {
+                    return Promise.resolve({
+                        Config: { Healthcheck: { Test: ['NONE'] } },
+                        State: { Running: false, Status: 'created' },
+                    });
+                }
+                if (call === 2) {
+                    return Promise.reject(new Error('engine busy'));
+                }
+                return Promise.resolve({
+                    Config: { Healthcheck: { Test: ['NONE'] } },
+                    State: { Running: false, Status: 'exited' },
+                });
+            },
+        });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { gate: noHealthNotify }),
+        );
+        expectKeptAndFailed(outcome, mocks);
+    });
+
+    test('no healthcheck under the notify default: a restart loop at the first inspect is kept and reported', async () => {
+        const mocks = buildMocks({
+            newInspect: () =>
+                Promise.resolve({
+                    Config: {},
+                    State: { Running: true, Restarting: true },
+                    RestartCount: 1,
+                }),
+        });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { gate: noHealthNotify }),
+        );
+        expectKeptAndFailed(outcome, mocks);
+    });
+
+    test('control: with a healthcheck under the notify default, an instant crash is rolled back', async () => {
+        const mocks = buildMocks({
+            newInspect: withHealthcheck({ Running: false, ExitCode: 1 }),
+        });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { gate: noHealthNotify }),
+        );
+        expect(outcome.rolledBack).toBe(true);
+        expect(outcome.reason).toEqual('crashed');
+        expect(mocks.currentContainer.start).toHaveBeenCalled();
     });
 
     test('control: notify mode, a container without healthcheck that stays up succeeds', async () => {

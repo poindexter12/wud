@@ -244,6 +244,25 @@ interface RollbackStepOptions {
 }
 
 /**
+ * Whether a created container declares a health check (its own or its
+ * image's; `NONE` switches it off), or undefined when it cannot be told.
+ */
+async function hasHealthcheck(
+    container: Dockerode.Container,
+): Promise<boolean | undefined> {
+    try {
+        const inspect = await container.inspect();
+        if (!inspect?.Config) {
+            return undefined;
+        }
+        const test = inspect.Config.Healthcheck?.Test;
+        return Array.isArray(test) && test.length > 0 && test[0] !== 'NONE';
+    } catch {
+        return undefined;
+    }
+}
+
+/**
  * Restore the archived container under its original name.
  *
  * Strictly ordered (S0 check the archive still exists, S1 stop new,
@@ -448,6 +467,21 @@ export async function replaceContainerWithHealthGate(
         throw e;
     }
 
+    // The mode follows whether the replacement has a health check at all,
+    // not the verdict: a container without one that crashes at once is
+    // still in the no-healthcheck mode.
+    let mode: RollbackMode = opts.gate.mode ?? 'rollback';
+    let healthcheckKnown = false;
+    if (gateHealth && !opts.gate.labelMode && opts.gate.noHealthMode) {
+        const declared = await hasHealthcheck(newContainer);
+        if (declared !== undefined) {
+            healthcheckKnown = true;
+            if (!declared) {
+                mode = opts.gate.noHealthMode;
+            }
+        }
+    }
+
     if (opts.wasRunning) {
         try {
             await newContainer.start();
@@ -464,7 +498,6 @@ export async function replaceContainerWithHealthGate(
     }
 
     let verdict: HealthVerdict = 'healthy';
-    let mode: RollbackMode = opts.gate.mode ?? 'rollback';
     // Notify mode keeps no rollback source: the previous container goes as
     // soon as the replacement runs, and a failed check is only reported.
     let archiveRemoved = false;
@@ -487,7 +520,11 @@ export async function replaceContainerWithHealthGate(
         }
         verdict = await waitForHealthy(newContainer, verdictOptions, log);
         if (verdict === 'no-healthcheck') {
-            if (!opts.gate.labelMode && opts.gate.noHealthMode) {
+            if (
+                !healthcheckKnown &&
+                !opts.gate.labelMode &&
+                opts.gate.noHealthMode
+            ) {
                 mode = opts.gate.noHealthMode;
                 if (mode === 'notify') {
                     await removeArchive();
