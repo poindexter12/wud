@@ -1099,6 +1099,7 @@ class Trigger extends Component {
                     'patch',
                     'major-only',
                     'minor-only',
+                    'patch-only',
                 )
                 .default('all'),
             mode: this.joi

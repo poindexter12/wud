@@ -31,3 +31,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [TRIGGER] Release an update held by a cool-down for the roles with their own tag filters too, so the docker trigger installs it at the first watch and a notify filter announces it once, and judge a pending install by the docker trigger's own role, not by the default result
 - ✨ [TRIGGER] Rollback modes for the docker trigger: `ROLLBACKMODE=notify` (or the `wud.rollback.mode` label) keeps a replacement that fails its check and reports the failure instead of restoring the previous container, and `ROLLBACKMODENOHEALTH` sets the mode of containers without a `HEALTHCHECK`
 - 🐛 [TRIGGER] Count a restart loop (`State.Restarting`, a rising restart count) as a crash in the health check and the grace-period smoke test
+- 🐛 [TRIGGER] Choose the `ROLLBACKMODENOHEALTH` mode from the replacement's declared health check, so one that crashes at once is not rolled back
+- 🐛 [TRIGGER] Accept `THRESHOLD=patch-only`, which the threshold check supported but the configuration refused

@@ -2202,3 +2202,13 @@ describe('tag filters by role', () => {
         expect(updater.preload.mock.calls[0][0].result.tag).toBe('17.4');
     });
 });
+
+test('validateConfiguration should accept the patch-only threshold', () => {
+    const trigger = new Trigger();
+    expect(
+        trigger.validateConfiguration({ threshold: 'patch-only' }).threshold,
+    ).toBe('patch-only');
+    expect(
+        trigger.validateConfiguration({ threshold: 'PATCH-ONLY' }).threshold,
+    ).toBe('patch-only');
+});

@@ -3507,7 +3507,10 @@ describe('performUpdate rollback branch', () => {
             let call = 0;
             mocks.newContainer.inspect = () => {
                 call += 1;
-                return Promise.resolve({ State: { Running: call < 2 } });
+                return Promise.resolve({
+                    Config: {},
+                    State: { Running: call < 2 },
+                });
             };
             return mocks;
         };
