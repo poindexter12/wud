@@ -107,6 +107,21 @@ import TabItem from '@theme/TabItem';
     defaultValue="10000">
     Grace period (in milliseconds) the replacement container must stay up when the image defines **no** `HEALTHCHECK` before the update is accepted
   </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_DOCKER_{trigger_name}_ROLLBACKMODE"
+    required={false}
+    type="string"
+    defaultValue="rollback">
+    What a failed check does: `rollback` restores the previous container, `notify` keeps the replacement, removes the previous container as soon as the replacement runs, and reports the failure (an update failure event, with the reason) without retrying the update
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_DOCKER_{trigger_name}_ROLLBACKMODENOHEALTH"
+    required={false}
+    type="string">
+    The mode for a replacement that has no `HEALTHCHECK`, unless its `wud.rollback.mode` label says otherwise (`rollback` or `notify`). Unset: such a container uses `ROLLBACKMODE`
+  </ConfigOption>
 </ConfigList>
 
 :::info
@@ -348,6 +363,7 @@ trigger configuration):
 | `wud.rollback.window` | `WUD_TRIGGER_DOCKER_{trigger_name}_ROLLBACKWINDOW` | `300000` |
 | `wud.rollback.interval` | `WUD_TRIGGER_DOCKER_{trigger_name}_ROLLBACKINTERVAL` | `10000` |
 | `wud.rollback.grace` | `WUD_TRIGGER_DOCKER_{trigger_name}_ROLLBACKGRACE` | `10000` |
+| `wud.rollback.mode` | `WUD_TRIGGER_DOCKER_{trigger_name}_ROLLBACKMODE` (and `ROLLBACKMODENOHEALTH`) | `rollback` |
 
 ### HEALTHCHECK vs grace period
 
@@ -361,6 +377,9 @@ WUD distinguishes two cases when validating the replacement:
   back to a **liveness smoke test**: the replacement must stay up for
   `ROLLBACKGRACE` ms. It is accepted only if it is still running at the end of
   the grace period; a crash during the grace period rolls back.
+
+In both cases a restart loop counts as a crash: the container restarting
+(`State.Restarting`) or its restart count rising during the check.
 
 Transient Docker Engine inspection errors are retried and never produce a verdict
 on their own; only an observed exit or a container that stays uninspectable for

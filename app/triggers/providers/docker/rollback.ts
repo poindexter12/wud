@@ -5,6 +5,7 @@ import {
     wudRollbackEnable,
     wudRollbackGrace,
     wudRollbackInterval,
+    wudRollbackMode,
     wudRollbackWindow,
 } from '../../../watchers/providers/docker/label';
 import { HealthVerdict, smokeTest, waitForHealthy } from './health';
@@ -12,11 +13,19 @@ import { HealthVerdict, smokeTest, waitForHealthy } from './health';
 /**
  * Resolved rollback configuration for a single container.
  */
+export type RollbackMode = 'rollback' | 'notify';
+
 export interface RollbackConfig {
     enabled: boolean;
     window: number;
     interval: number;
     grace: number;
+    /** What a failed gate does (fork); rollback when unset. */
+    mode?: RollbackMode;
+    /** The mode comes from the container's label, which nothing overrides. */
+    labelMode?: boolean;
+    /** The mode of a container without HEALTHCHECK, unless its label says. */
+    noHealthMode?: RollbackMode;
 }
 
 /**
@@ -27,6 +36,21 @@ export interface RollbackTriggerDefaults {
     rollbackwindow: number;
     rollbackinterval: number;
     rollbackgrace: number;
+    rollbackmode?: string;
+    rollbackmodenohealth?: string;
+}
+
+/**
+ * Parse a rollback mode (`rollback` | `notify`, case-insensitive).
+ */
+export function parseRollbackMode(value: unknown): RollbackMode | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized === 'rollback' || normalized === 'notify'
+        ? normalized
+        : undefined;
 }
 
 /**
@@ -94,7 +118,17 @@ export function resolveRollbackConfig(
     triggerDefaults: RollbackTriggerDefaults,
 ): RollbackConfig {
     const labels = container.labels || {};
+    const labelMode = parseRollbackMode(labels[wudRollbackMode]);
+    const noHealthMode = parseRollbackMode(
+        triggerDefaults.rollbackmodenohealth,
+    );
     return {
+        mode:
+            labelMode ??
+            parseRollbackMode(triggerDefaults.rollbackmode) ??
+            'rollback',
+        labelMode: labelMode !== undefined,
+        ...(noHealthMode ? { noHealthMode } : {}),
         enabled:
             parseRollbackBoolean(labels[wudRollbackEnable]) ??
             triggerDefaults.rollback === true,
@@ -430,9 +464,35 @@ export async function replaceContainerWithHealthGate(
     }
 
     let verdict: HealthVerdict = 'healthy';
+    let mode: RollbackMode = opts.gate.mode ?? 'rollback';
+    // Notify mode keeps no rollback source: the previous container goes as
+    // soon as the replacement runs, and a failed check is only reported.
+    let archiveRemoved = false;
+    const removeArchive = async () => {
+        if (archiveRemoved || opts.keepArchive === true) {
+            return;
+        }
+        archiveRemoved = true;
+        try {
+            await opts.currentContainer.remove({ force: true });
+        } catch (e) {
+            log.warn(
+                `Unable to remove the archived container ${archiveName} (${e})`,
+            );
+        }
+    };
     if (gateHealth) {
+        if (mode === 'notify') {
+            await removeArchive();
+        }
         verdict = await waitForHealthy(newContainer, verdictOptions, log);
         if (verdict === 'no-healthcheck') {
+            if (!opts.gate.labelMode && opts.gate.noHealthMode) {
+                mode = opts.gate.noHealthMode;
+                if (mode === 'notify') {
+                    await removeArchive();
+                }
+            }
             verdict = await smokeTest(
                 newContainer,
                 { grace: opts.gate.grace, interval: opts.gate.interval },
@@ -441,7 +501,29 @@ export async function replaceContainerWithHealthGate(
         }
     }
 
+    if (verdict !== 'healthy' && mode === 'notify') {
+        log.warn(
+            `The new container ${containerName} failed its check (${verdict}); it is kept (rollback mode notify)`,
+        );
+        return {
+            rolledBack: false,
+            reason: verdict,
+            durationMs: Date.now() - startTime,
+            status: 'failed',
+            error: { step: 'gate', message: verdict },
+            containerId: newContainer.id,
+        };
+    }
+
     if (verdict === 'healthy') {
+        if (archiveRemoved) {
+            return {
+                rolledBack: false,
+                durationMs: Date.now() - startTime,
+                status: 'succeeded',
+                containerId: newContainer.id,
+            };
+        }
         if (opts.keepArchive !== true) {
             try {
                 await opts.currentContainer.remove({ force: true });

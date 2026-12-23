@@ -595,6 +595,8 @@ describe('MCP tools (manage & full tiers)', () => {
                 window: 120_000,
                 interval: 5_000,
                 grace: 15_000,
+                mode: 'rollback',
+                labelMode: false,
             });
             expect(trigger.trigger).not.toHaveBeenCalled();
             expect(container.overrideCooldown).toBeUndefined();
