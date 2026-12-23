@@ -26,6 +26,22 @@ describe('buildSampleSchedule', () => {
 });
 
 describe('waitForHealthy', () => {
+    test('should return crashed when the container is restarting', async () => {
+        const container = {
+            inspect: () =>
+                Promise.resolve({
+                    State: {
+                        Running: true,
+                        Restarting: true,
+                        Health: { Status: 'starting' },
+                    },
+                }),
+        };
+        expect(
+            await waitForHealthy(container, { window: 50, interval: 5 }, log),
+        ).toEqual('crashed');
+    });
+
     test('should return healthy when the container reports healthy', async () => {
         const container = {
             inspect: () =>
@@ -126,6 +142,38 @@ describe('waitForHealthy', () => {
 });
 
 describe('smokeTest', () => {
+    test('should return crashed when the container is restarting at a sample', async () => {
+        let call = 0;
+        const container = {
+            inspect: () => {
+                call += 1;
+                return Promise.resolve({
+                    State: { Running: true, Restarting: call > 1 },
+                    RestartCount: 0,
+                });
+            },
+        };
+        expect(
+            await smokeTest(container, { grace: 20, interval: 10 }, log),
+        ).toEqual('crashed');
+    });
+
+    test('should return crashed when the restart count rises during grace', async () => {
+        let call = 0;
+        const container = {
+            inspect: () => {
+                call += 1;
+                return Promise.resolve({
+                    State: { Running: true },
+                    RestartCount: call > 1 ? 1 : 0,
+                });
+            },
+        };
+        expect(
+            await smokeTest(container, { grace: 20, interval: 10 }, log),
+        ).toEqual('crashed');
+    });
+
     test('should return healthy when the container stays up through grace', async () => {
         const container = {
             inspect: () => Promise.resolve({ State: { Running: true } }),

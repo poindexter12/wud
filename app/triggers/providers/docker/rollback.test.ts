@@ -42,6 +42,8 @@ describe('resolveRollbackConfig', () => {
             window: 300000,
             interval: 10000,
             grace: 10000,
+            mode: 'rollback',
+            labelMode: false,
         });
     });
 
@@ -63,6 +65,8 @@ describe('resolveRollbackConfig', () => {
             window: 600000,
             interval: 5000,
             grace: 2000,
+            mode: 'rollback',
+            labelMode: false,
         });
     });
 
@@ -93,6 +97,8 @@ describe('resolveRollbackConfig', () => {
             window: 300000,
             interval: 10000,
             grace: 10000,
+            mode: 'rollback',
+            labelMode: false,
         });
     });
 });
@@ -243,6 +249,115 @@ const baseOpts = (mocks, overrides = {}) => ({
     buildArchiveName: () => 'web-wud-old-123',
     log,
     ...overrides,
+});
+
+describe('rollback mode', () => {
+    test('should resolve the mode from the label first, then the trigger', () => {
+        const defaults = {
+            ...triggerDefaults,
+            rollback: true,
+            rollbackmode: 'rollback',
+            rollbackmodenohealth: 'notify',
+        };
+        expect(
+            resolveRollbackConfig(
+                { labels: { 'wud.rollback.mode': 'NOTIFY' } },
+                defaults,
+            ),
+        ).toMatchObject({
+            mode: 'notify',
+            labelMode: true,
+            noHealthMode: 'notify',
+        });
+        expect(resolveRollbackConfig({ labels: {} }, defaults)).toMatchObject({
+            mode: 'rollback',
+            labelMode: false,
+            noHealthMode: 'notify',
+        });
+        expect(
+            resolveRollbackConfig({ labels: {} }, triggerDefaults),
+        ).toMatchObject({ mode: 'rollback', labelMode: false });
+        expect(
+            resolveRollbackConfig({ labels: {} }, triggerDefaults).noHealthMode,
+        ).toBeUndefined();
+    });
+
+    const exitsAfterStart = () => {
+        let call = 0;
+        return () => {
+            call += 1;
+            return Promise.resolve({ State: { Running: call < 2 } });
+        };
+    };
+
+    test('notify mode: a container without healthcheck that exits is not restored, the failure is reported', async () => {
+        const mocks = buildMocks({ newInspect: exitsAfterStart() });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { gate: { ...gate, mode: 'notify' } }),
+        );
+        expect(outcome.rolledBack).toBe(false);
+        expect(outcome.status).toEqual('failed');
+        expect(outcome.reason).toEqual('crashed');
+        expect(mocks.newContainer.remove).not.toHaveBeenCalled();
+        expect(mocks.currentContainer.remove).toHaveBeenCalled();
+        expect(mocks.currentContainer.rename).toHaveBeenCalledTimes(1);
+        expect(mocks.currentContainer.start).not.toHaveBeenCalled();
+    });
+
+    test('the no-healthcheck default gives a container without healthcheck notify mode', async () => {
+        const mocks = buildMocks({ newInspect: exitsAfterStart() });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, {
+                gate: { ...gate, mode: 'rollback', noHealthMode: 'notify' },
+            }),
+        );
+        expect(outcome.rolledBack).toBe(false);
+        expect(outcome.status).toEqual('failed');
+        expect(mocks.currentContainer.start).not.toHaveBeenCalled();
+    });
+
+    test('the no-healthcheck default leaves a container with a healthcheck in rollback mode', async () => {
+        const mocks = buildMocks({
+            newInspect: () =>
+                Promise.resolve({
+                    State: { Running: true, Health: { Status: 'unhealthy' } },
+                }),
+        });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, {
+                gate: { ...gate, mode: 'rollback', noHealthMode: 'notify' },
+            }),
+        );
+        expect(outcome.rolledBack).toBe(true);
+        expect(outcome.reason).toEqual('unhealthy');
+        expect(mocks.currentContainer.start).toHaveBeenCalled();
+    });
+
+    test('a label in rollback mode wins over the no-healthcheck default', async () => {
+        const mocks = buildMocks({ newInspect: exitsAfterStart() });
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, {
+                gate: {
+                    ...gate,
+                    mode: 'rollback',
+                    labelMode: true,
+                    noHealthMode: 'notify',
+                },
+            }),
+        );
+        expect(outcome.rolledBack).toBe(true);
+        expect(outcome.reason).toEqual('crashed');
+    });
+
+    test('control: notify mode, a container without healthcheck that stays up succeeds', async () => {
+        const mocks = buildMocks();
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { gate: { ...gate, mode: 'notify' } }),
+        );
+        expect(outcome.rolledBack).toBe(false);
+        expect(outcome.status).toEqual('succeeded');
+        expect(mocks.currentContainer.remove).toHaveBeenCalled();
+    });
 });
 
 describe('replaceContainerWithHealthGate', () => {

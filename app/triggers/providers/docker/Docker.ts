@@ -535,6 +535,8 @@ export interface DockerConfiguration extends TriggerConfiguration {
     rollbackwindow?: number;
     rollbackinterval?: number;
     rollbackgrace?: number;
+    rollbackmode?: string;
+    rollbackmodenohealth?: string;
 }
 
 /**
@@ -596,6 +598,15 @@ class Docker extends Trigger {
                 .min(1)
                 .default(10_000),
             rollbackgrace: this.joi.number().integer().min(1).default(10_000),
+            rollbackmode: this.joi
+                .string()
+                .lowercase()
+                .valid('rollback', 'notify')
+                .default('rollback'),
+            rollbackmodenohealth: this.joi
+                .string()
+                .lowercase()
+                .valid('rollback', 'notify'),
         });
     }
 
@@ -630,6 +641,8 @@ class Docker extends Trigger {
             rollbackwindow: this.configuration.rollbackwindow ?? 300_000,
             rollbackinterval: this.configuration.rollbackinterval ?? 10_000,
             rollbackgrace: this.configuration.rollbackgrace ?? 10_000,
+            rollbackmode: this.configuration.rollbackmode,
+            rollbackmodenohealth: this.configuration.rollbackmodenohealth,
         });
     }
 
@@ -2111,6 +2124,33 @@ class Docker extends Trigger {
                         );
                     }
                     throw replaceErr;
+                }
+
+                if (!outcome.rolledBack && outcome.status === 'failed') {
+                    // Notify mode: the replacement is kept and the failure
+                    // reported; the update is applied, so nothing retries it.
+                    if (outcome.containerId) {
+                        try {
+                            await watcher?.reconcileContainer?.(
+                                outcome.containerId,
+                                {
+                                    oldContainerId: currentContainerSpec.Id,
+                                    forceRefresh: true,
+                                },
+                            );
+                        } catch (reconcileErr: unknown) {
+                            logContainer.warn(
+                                `Post-failure reconcile failed for container ${outcome.containerId}: ${
+                                    reconcileErr instanceof Error
+                                        ? reconcileErr.message
+                                        : String(reconcileErr)
+                                }`,
+                            );
+                        }
+                    }
+                    throw new Error(
+                        `The new container ${container.name} failed its check after the update (${outcome.reason}); it was kept, not rolled back (rollback mode notify)`,
+                    );
                 }
 
                 if (outcome.rolledBack) {

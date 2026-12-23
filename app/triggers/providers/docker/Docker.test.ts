@@ -152,6 +152,7 @@ test('validateConfiguration should return validated configuration when valid', a
     expect(validatedConfiguration).toStrictEqual({
         ...configurationValid,
         preload: false,
+        rollbackmode: 'rollback',
         rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
         events: ['available'],
         successtitle: 'Update SUCCESS for ${container.name}',
@@ -3493,6 +3494,99 @@ describe('performUpdate rollback branch', () => {
 
         expect(currentContainer.rename).not.toHaveBeenCalled();
         expect(dockerApi.createContainer).not.toHaveBeenCalled();
+    });
+
+    describe('rollback mode notify', () => {
+        afterEach(() => {
+            resetUpdateState();
+            docker.configuration = configurationValid;
+        });
+
+        const crashingMocks = () => {
+            const mocks = buildGatedMocks({ hasHealth: false });
+            let call = 0;
+            mocks.newContainer.inspect = () => {
+                call += 1;
+                return Promise.resolve({ State: { Running: call < 2 } });
+            };
+            return mocks;
+        };
+
+        test('a failed update in notify mode sends a failure, not a rollback, and is not retried as refused', async () => {
+            docker.configuration = {
+                ...configurationValid,
+                rollback: true,
+                rollbackgrace: 20,
+                rollbackinterval: 10,
+                rollbackmodenohealth: 'notify',
+            };
+            const { dockerApi, currentContainer, newContainer } =
+                crashingMocks();
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({ dockerApi });
+            const rollbackSpy = jest
+                .spyOn(event, 'emitContainerRollback')
+                .mockImplementation(() => {});
+            const failureSpy = jest
+                .spyOn(event, 'emitContainerUpdateFailure')
+                .mockImplementation(() => {});
+            const successSpy = jest
+                .spyOn(event, 'emitContainerUpdateSuccess')
+                .mockImplementation(() => {});
+            try {
+                await expect(
+                    docker.trigger({
+                        ...gatedContainer(),
+                        result: { tag: '4.5.6' },
+                    }),
+                ).rejects.toThrow(/crashed/);
+                expect(failureSpy).toHaveBeenCalledTimes(1);
+                expect(failureSpy.mock.calls[0][0].error).toMatch(/crashed/);
+                expect(rollbackSpy).not.toHaveBeenCalled();
+                expect(successSpy).not.toHaveBeenCalled();
+                expect(newContainer.remove).not.toHaveBeenCalled();
+                expect(currentContainer.start).not.toHaveBeenCalled();
+                expect(
+                    docker.getRolledBackRefusal({
+                        ...gatedContainer(),
+                        result: { tag: '4.5.6' },
+                    }),
+                ).toBeUndefined();
+            } finally {
+                watcherSpy.mockRestore();
+                rollbackSpy.mockRestore();
+                failureSpy.mockRestore();
+                successSpy.mockRestore();
+            }
+        });
+
+        test('control: without the notify options a crash still rolls back', async () => {
+            docker.configuration = {
+                ...configurationValid,
+                rollback: true,
+                rollbackgrace: 20,
+                rollbackinterval: 10,
+            };
+            const { dockerApi, currentContainer } = crashingMocks();
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({ dockerApi });
+            const rollbackSpy = jest
+                .spyOn(event, 'emitContainerRollback')
+                .mockImplementation(() => {});
+            try {
+                await docker.trigger({
+                    ...gatedContainer(),
+                    result: { tag: '4.5.6' },
+                });
+                expect(rollbackSpy).toHaveBeenCalledTimes(1);
+                expect(currentContainer.start).toHaveBeenCalled();
+            } finally {
+                watcherSpy.mockRestore();
+                rollbackSpy.mockRestore();
+            }
+        });
     });
 
     describe('rolled-back updates and concurrent runs', () => {

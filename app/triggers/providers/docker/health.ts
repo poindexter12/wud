@@ -52,6 +52,24 @@ export function buildSampleSchedule(
 }
 
 /**
+ * A restart loop: Docker restarting the container, or restarting it since
+ * the first observation (a crash between two samples).
+ */
+function isRestarting(
+    inspect: Dockerode.ContainerInspectInfo,
+    firstRestartCount: number | undefined,
+): boolean {
+    if (inspect.State?.Restarting === true) {
+        return true;
+    }
+    return (
+        typeof firstRestartCount === 'number' &&
+        typeof inspect.RestartCount === 'number' &&
+        inspect.RestartCount > firstRestartCount
+    );
+}
+
+/**
  * Wait for a container to prove healthy.
  *
  * Polls `State.Health.Status` every `interval` ms until `healthy`/`unhealthy`,
@@ -66,6 +84,7 @@ export async function waitForHealthy(
     log: Logger,
 ): Promise<HealthVerdict> {
     const deadline = Date.now() + opts.window;
+    let firstRestartCount: number | undefined;
 
     while (true) {
         let inspect: Dockerode.ContainerInspectInfo;
@@ -89,6 +108,11 @@ export async function waitForHealthy(
             log.warn('The new container is not running');
             return 'crashed';
         }
+        if (isRestarting(inspect, firstRestartCount)) {
+            log.warn('The new container is restarting');
+            return 'crashed';
+        }
+        firstRestartCount ??= inspect.RestartCount;
 
         const health = inspect.State.Health;
         if (!health) {
@@ -132,6 +156,7 @@ export async function smokeTest(
     log: Logger,
 ): Promise<'healthy' | 'crashed'> {
     let everInspected = false;
+    let firstRestartCount: number | undefined;
     const schedule = buildSampleSchedule(opts.grace, opts.interval);
 
     for (const sampleTime of schedule) {
@@ -142,9 +167,13 @@ export async function smokeTest(
         try {
             const inspect = await container.inspect();
             everInspected = true;
-            if (inspect.State.Running === false) {
+            if (
+                inspect.State.Running === false ||
+                isRestarting(inspect, firstRestartCount)
+            ) {
                 return 'crashed';
             }
+            firstRestartCount ??= inspect.RestartCount;
         } catch (err) {
             log.warn({ err }, 'smokeTest inspect failed (transient); retrying');
         }

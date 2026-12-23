@@ -117,3 +117,9 @@ export const wudRollbackInterval = 'wud.rollback.interval';
  * Smoke-test duration (ms) for containers without a HEALTHCHECK.
  */
 export const wudRollbackGrace = 'wud.rollback.grace';
+
+/**
+ * What a failed health gate does (fork): `rollback` restores the previous
+ * container, `notify` keeps the replacement and reports the failure.
+ */
+export const wudRollbackMode = 'wud.rollback.mode';
