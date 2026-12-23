@@ -9,6 +9,7 @@ import * as event from '../../../event';
 import { getState } from '../../../registry';
 import { Container, ContainerImage, fullName } from '../../../model/container';
 import { getUpstreamRefusalReason } from '../upstream';
+import * as storeRollback from '../../../store/rollback';
 import { Docker as DockerWatcher } from '../../../watchers/providers/docker/Docker';
 import Registry from '../../../registries/Registry';
 import { Logger } from 'pino';
@@ -85,6 +86,26 @@ export function getUpdateKey(container: Container): string {
  */
 export function getUpdateTarget(container: Container): string {
     return `${container.image?.name}:${container.result?.tag ?? ''}@${container.result?.digest ?? ''}`;
+}
+
+function getRolledBackUpdate(key: string): string | undefined {
+    if (!rolledBackUpdates.has(key)) {
+        const stored = storeRollback.getRolledBackTarget(key);
+        if (stored !== undefined) {
+            rolledBackUpdates.set(key, stored);
+        }
+    }
+    return rolledBackUpdates.get(key);
+}
+
+function rememberRolledBackUpdate(key: string, target: string): void {
+    rolledBackUpdates.set(key, target);
+    storeRollback.setRolledBackTarget(key, target);
+}
+
+function forgetRolledBackUpdate(key: string): void {
+    rolledBackUpdates.delete(key);
+    storeRollback.deleteRolledBackTarget(key);
 }
 
 /**
@@ -1599,7 +1620,7 @@ class Docker extends Trigger {
 
         if (outcome.rolledBack) {
             if (opts.recreateOnly !== true) {
-                rolledBackUpdates.set(
+                rememberRolledBackUpdate(
                     getUpdateKey(container),
                     getUpdateTarget(container),
                 );
@@ -1624,7 +1645,7 @@ class Docker extends Trigger {
             return outcome;
         }
 
-        rolledBackUpdates.delete(getUpdateKey(container));
+        forgetRolledBackUpdate(getUpdateKey(container));
 
         // Healthy verdict: deferred prune can now run.
         if (
@@ -1713,7 +1734,7 @@ class Docker extends Trigger {
         if (!container?.name) {
             return undefined;
         }
-        const target = rolledBackUpdates.get(getUpdateKey(container));
+        const target = getRolledBackUpdate(getUpdateKey(container));
         if (!target || target !== getUpdateTarget(container)) {
             return undefined;
         }
@@ -1744,18 +1765,40 @@ class Docker extends Trigger {
         return false;
     }
 
+    /**
+     * An update is installed by the docker trigger, not only announced: one
+     * that is still available at a scheduled watch has not been applied,
+     * whatever the store says changed (a container recreated under its name,
+     * a report deferred at startup, a cool-down), so it is acted on again.
+     * Reports outside the schedule (events, startup) still need a change.
+     */
+    private withPendingUpdate(report: ContainerReport): ContainerReport {
+        if (
+            !report?.scheduled ||
+            report.changed ||
+            !this.configuration.once ||
+            !report.container ||
+            !this.getRoleContainer(report.container).updateAvailable
+        ) {
+            return report;
+        }
+        const { changedRoles, ...pending } = report;
+        return { ...pending, changed: true };
+    }
+
     async handleContainerReport(report: ContainerReport) {
-        if (this.isRolledBackReport(report)) {
+        const pending = this.withPendingUpdate(report);
+        if (this.isRolledBackReport(pending)) {
             return;
         }
-        return super.handleContainerReport(report);
+        return super.handleContainerReport(pending);
     }
 
     async handleContainerReports(containerReports: ContainerReport[]) {
         return super.handleContainerReports(
-            containerReports.filter(
-                (report) => !this.isRolledBackReport(report),
-            ),
+            containerReports
+                .map((report) => this.withPendingUpdate(report))
+                .filter((report) => !this.isRolledBackReport(report)),
         );
     }
 

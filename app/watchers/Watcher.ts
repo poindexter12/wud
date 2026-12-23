@@ -84,6 +84,8 @@ export interface ContainerReport {
     changed: boolean;
     /** `changed` for each role that overrides the default tag filters. */
     changedRoles?: Partial<Record<TagRole, boolean>>;
+    /** The report comes from a scheduled watch (the cron), not an event. */
+    scheduled?: boolean;
 }
 
 /**

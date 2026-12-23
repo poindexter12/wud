@@ -531,8 +531,13 @@ export class Docker extends Watcher {
      * compared with this row instead of being reported as new.
      */
     private readonly retiredContainers = new Map<string, Container>();
+    /** Containers checked by the scheduled watch running now. */
+    private readonly scheduledChecks = new WeakSet<Container>();
+    private isScheduledWatch = false;
     /** Changes held back by a deferred report, by container id. */
     private readonly deferredChanges = new Map<string, boolean>();
+    /** Retired rows whose deferred change was never reported. */
+    private readonly retiredDeferredChanges = new Set<string>();
 
     private readonly tagPolicyVersions = new Map<string, symbol>();
     private readonly tagPolicyListings = new Set<Map<string, symbol>>();
@@ -1720,7 +1725,13 @@ export class Docker extends Watcher {
         const found = storeContainer.getContainer(containerId);
         if (found) {
             if (found.name && !isRollbackArchive(found.name)) {
-                this.retiredContainers.set(getRetiredKey(found), found);
+                const retiredKey = getRetiredKey(found);
+                this.retiredContainers.set(retiredKey, found);
+                if (this.deferredChanges.get(containerId) === true) {
+                    this.retiredDeferredChanges.add(retiredKey);
+                } else {
+                    this.retiredDeferredChanges.delete(retiredKey);
+                }
             }
             storeContainer.deleteContainer(containerId);
         }
@@ -2233,6 +2244,7 @@ export class Docker extends Watcher {
             this.log.info(`Cron started (${this.configuration.cron})`);
 
             // Get container reports
+            this.isScheduledWatch = true;
             const containerReports = await this.watch();
 
             // Count container reports
@@ -2264,6 +2276,8 @@ export class Docker extends Watcher {
      */
     async watch() {
         let containers: Container[] = [];
+        const scheduled = this.isScheduledWatch;
+        this.isScheduledWatch = false;
 
         // Dispatch event to notify start watching
         event.emitWatcherStart(this);
@@ -2281,6 +2295,11 @@ export class Docker extends Watcher {
             }
         }
         try {
+            if (scheduled) {
+                for (const container of containers) {
+                    this.scheduledChecks.add(container);
+                }
+            }
             const containerReports =
                 await this.processWatchContainers(containers);
             const currentReports = containerReports.filter(
@@ -2410,6 +2429,10 @@ export class Docker extends Watcher {
                 containerWithResult,
                 options,
             );
+            if (this.scheduledChecks.has(container)) {
+                this.scheduledChecks.delete(container);
+                containerReport.scheduled = true;
+            }
             if (!options.deferReport) {
                 event.emitContainerReport(containerReport);
             }
@@ -3794,10 +3817,14 @@ export class Docker extends Watcher {
             containerReport.changed = true;
             // The same name seen before under another id: report only what
             // changed since, as for a container already in the store.
+            const retiredKey = getRetiredKey(containerWithResult);
             const retired = containerWithResult.name
-                ? this.retiredContainers.get(getRetiredKey(containerWithResult))
+                ? this.retiredContainers.get(retiredKey)
                 : undefined;
-            if (retired) {
+            // A change deferred at startup and not reported yet stays due.
+            const retiredDeferred =
+                this.retiredDeferredChanges.delete(retiredKey);
+            if (retired && !retiredDeferred) {
                 const resultChanged =
                     retired.result?.tag !==
                         containerReport.container.result?.tag ||
@@ -3817,7 +3844,7 @@ export class Docker extends Watcher {
                     retired,
                 );
             }
-            if (options.deferReport) {
+            if (options.deferReport || retiredDeferred) {
                 this.deferredChanges.set(
                     containerWithResult.id,
                     containerReport.changed,

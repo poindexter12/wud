@@ -131,6 +131,14 @@ export const containerResultsHistory = sqliteTable(
     ],
 );
 
+// Update targets the docker trigger rolled back, by watcher and container
+// name (fork only)
+export const rolledBackUpdates = sqliteTable('fork_rolled_back_updates', {
+    key: text('key').primaryKey(),
+    target: text('target').notNull(),
+    rolledBackAt: text('rolled_back_at').default(sql`(CURRENT_TIMESTAMP)`),
+});
+
 // Sessions table (for express-session store)
 export const sessions = sqliteTable('sessions', {
     sid: text('sid').primaryKey(),

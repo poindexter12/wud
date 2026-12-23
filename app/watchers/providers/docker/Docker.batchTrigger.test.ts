@@ -1,5 +1,8 @@
 import Docker from './Docker';
 import Trigger from '../../../triggers/providers/Trigger';
+import DockerTrigger, {
+    resetUpdateState,
+} from '../../../triggers/providers/docker/Docker';
 import * as event from '../../../event';
 import * as registry from '../../../registry';
 import Registry from '../../../registries/Registry';
@@ -24,6 +27,14 @@ class RecordingTrigger extends Trigger {
 
     async triggerBatch(containers: Container[]) {
         this.batchCalls.push(containers);
+    }
+}
+
+class RecordingDockerTrigger extends DockerTrigger {
+    public readonly calls: Container[] = [];
+
+    async trigger(container: Container) {
+        this.calls.push(container);
     }
 }
 
@@ -635,6 +646,193 @@ describe('Docker reconciliation & event batch trigger dispatch (#1657)', () => {
             await restartWatcher({});
             await watch();
             expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+    });
+
+    describe('pending updates and the docker trigger', () => {
+        let dockerTrigger: RecordingDockerTrigger;
+
+        beforeEach(async () => {
+            resetUpdateState();
+            dockerTrigger = new RecordingDockerTrigger();
+            await dockerTrigger.register('trigger', 'docker', 'local', {
+                auto: true,
+            });
+            registeredReportHandlers.push(
+                ...jest
+                    .mocked(event.registerContainerReport)
+                    .mock.calls.map(([handler]) => handler)
+                    .filter((h) => !registeredReportHandlers.includes(h)),
+            );
+            docker.configuration.triggeratstart = false;
+        });
+
+        afterEach(() => resetUpdateState());
+
+        const recreatedService = (
+            previous: ReturnType<typeof makeMockContainerInfo>,
+            id: string,
+        ) => {
+            const next = makeMockContainerInfo(id, 'pihole');
+            next.listInfo.ImageID = previous.listInfo.ImageID;
+            next.inspectInfo.Image = previous.inspectInfo.Image;
+            next.imageInspectInfo = previous.imageInspectInfo;
+            return next;
+        };
+
+        test('(a) a patch found at startup and recreated by a deploy is installed at the next scheduled watch', async () => {
+            const first = makeMockContainerInfo('c-pi-1', 'pihole');
+            configureContainers([first]);
+            await docker.reconcileStoreContainers('startup');
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(0);
+
+            // A deploy recreates the service before the first scheduled watch.
+            await docker.onDockerEvent(
+                Buffer.from(
+                    JSON.stringify({
+                        Action: 'destroy',
+                        Actor: { ID: 'c-pi-1' },
+                    }),
+                ),
+            );
+            const second = recreatedService(first, 'c-pi-2');
+            configureContainers([second]);
+            await docker.onDockerEvent(
+                Buffer.from(JSON.stringify({ Action: 'start', id: 'c-pi-2' })),
+            );
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(0);
+            expect(simpleTrigger.simpleCalls).toHaveLength(0);
+
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(1);
+            expect(dockerTrigger.calls[0].id).toBe('c-pi-2');
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+
+            // ONCE still holds for notifications.
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+
+        test('(a2) a patch known before WUD restarts is installed at the next scheduled watch, not at start', async () => {
+            const first = makeMockContainerInfo('c-pi-3', 'pihole');
+            configureContainers([first]);
+            await docker.reconcileStoreContainers('startup');
+
+            // WUD restarts before the first scheduled watch: what it deferred
+            // in memory is gone, the row is in the store.
+            await docker.deregisterComponent();
+            docker = new Docker();
+            jest.spyOn(docker, 'initWatcher').mockImplementation(() => {
+                docker.dockerApi = dockerApi as unknown as Docker['dockerApi'];
+            });
+            await docker.register('watcher', 'docker', 'local', {
+                watchatstart: false,
+                watchevents: false,
+                triggeratstart: false,
+            });
+            await docker.reconcileStoreContainers('startup');
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(0);
+
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(1);
+        });
+
+        test('(b) a patch found at startup with no recreate is installed at the next scheduled watch', async () => {
+            configureContainers([makeMockContainerInfo('c-pi-4', 'pihole')]);
+            await docker.reconcileStoreContainers('startup');
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(0);
+
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(1);
+        });
+
+        test('an unchanged update reported by an event is not installed outside the schedule', async () => {
+            const first = makeMockContainerInfo('c-pi-5', 'pihole');
+            configureContainers([first]);
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(1);
+
+            await docker.reconcileContainer('c-pi-5', { forceRefresh: true });
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(1);
+        });
+
+        const withUpdateFilter = (
+            spec: ReturnType<typeof makeMockContainerInfo>,
+            include: string,
+        ) => {
+            const labels = { 'wud.update.tag.include': include };
+            spec.listInfo.Labels = labels;
+            spec.inspectInfo.Config.Labels = labels;
+            return spec;
+        };
+
+        test('a patch allowed only by the update filter is installed at a scheduled watch while unchanged', async () => {
+            const ghcr = jest.mocked(registry.getRegistries)()
+                .ghcr as unknown as {
+                getTags: jest.Mock;
+            };
+            ghcr.getTags.mockResolvedValue(['1.0.0', '1.0.1', '2.0.0']);
+            configureContainers([
+                withUpdateFilter(
+                    makeMockContainerInfo('c-pm-1', 'patchmon'),
+                    '^1\\.0\\.\\d+$',
+                ),
+            ]);
+            // Already watched: the store holds the result, nothing changes.
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            const before = dockerTrigger.calls.length;
+
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(before + 1);
+            expect(dockerTrigger.calls.at(-1)?.result?.tag).toBe('1.0.1');
+        });
+
+        test('an unchanged report whose update filter allows nothing newer is not installed', async () => {
+            configureContainers([
+                withUpdateFilter(
+                    makeMockContainerInfo('c-pm-2', 'patchmon'),
+                    '^1\\.0\\.\\d+$',
+                ),
+            ]);
+            await docker.watchFromCron();
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(0);
+        });
+
+        test('an update rolled back before a restart is not installed again at the next scheduled watch', async () => {
+            configureContainers([makeMockContainerInfo('c-pi-6', 'pihole')]);
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(1);
+            const reported = dockerTrigger.calls[0];
+
+            // The docker trigger rolled it back: remembered in the store, and
+            // the in-memory state is gone with a restart.
+            const store = await import('../../../store/rollback');
+            const { getUpdateKey, getUpdateTarget } =
+                await import('../../../triggers/providers/docker/Docker');
+            store.setRolledBackTarget(
+                getUpdateKey(reported),
+                getUpdateTarget(reported),
+            );
+            resetUpdateState();
+
+            await docker.watchFromCron();
+            await event.waitForPendingEvents();
+            expect(dockerTrigger.calls).toHaveLength(1);
         });
     });
 });

@@ -372,8 +372,13 @@ WUD remembers each rolled-back update by watcher, container name and target
 image (tag and digest), so a container recreated under the same name, with a
 new id, is not updated to the same image again automatically. The update is
 retried when another version is found, or when the trigger is run manually.
-The memory is kept in memory only: after a WUD restart the next report of that
-update can try it once more.
+The memory is kept in the store, so a restart does not try the same image again.
+
+The docker trigger installs an update that is still available at a scheduled
+watch (the cron) even when `ONCE` would see nothing new: the container may have
+been recreated by a deploy, or its report deferred by `TRIGGERATSTART=false`.
+Reports outside the schedule (Docker events, startup) still need a change, so
+installs happen at the scheduled watch.
 
 Only one update of a container runs at a time: a second run on the same
 container while the first is still in its health gate is refused. Before the

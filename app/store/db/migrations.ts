@@ -221,6 +221,18 @@ export const migrations: Migration[] = [
                );`,
         ],
     },
+    {
+        // Fork only: the docker trigger's rolled-back updates survive a restart.
+        id: 1014,
+        name: '1014_fork_rolled_back_updates',
+        sql: [
+            `CREATE TABLE IF NOT EXISTS fork_rolled_back_updates (
+                key TEXT PRIMARY KEY NOT NULL,
+                target TEXT NOT NULL,
+                rolled_back_at TEXT DEFAULT (CURRENT_TIMESTAMP)
+            );`,
+        ],
+    },
 ];
 
 export function runMigrations(sqlite: Database.Database) {

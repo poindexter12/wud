@@ -27,3 +27,4 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [WATCHER] Compare a container recreated under the same name on the same image with its previous state, so that a rollback, a redeploy or a manual recreate does not report the same update again
 - 🚀 [WATCHER] Add `TRIGGERATSTART` to record containers found at startup without reporting them to the triggers until the next watch
 - 🐛 [WATCHER] Report an update held by a cool-down once when it is released, even when the delay was lowered (and WUD restarted) in the meantime, and not again when a delay raised afterwards ends
+- 🐛 [TRIGGER] Install an update that is still available at a scheduled watch with the docker trigger, even when the store reports it unchanged (a container recreated by a deploy, a report deferred by `TRIGGERATSTART=false`, a restart), and keep its rolled-back updates in the store across restarts
