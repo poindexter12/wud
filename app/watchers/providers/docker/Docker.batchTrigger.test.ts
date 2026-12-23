@@ -569,6 +569,110 @@ describe('Docker reconciliation & event batch trigger dispatch (#1657)', () => {
             await event.waitForPendingEvents();
         }
 
+        const withRoleFilter = (
+            spec: ReturnType<typeof makeMockContainerInfo>,
+            role: 'update' | 'notify',
+        ) => {
+            const labels = { [`wud.${role}.tag.include`]: '^1\\.0\\.\\d+$' };
+            spec.listInfo.Labels = labels;
+            spec.inspectInfo.Config.Labels = labels;
+            return spec;
+        };
+        const withPatchTags = () =>
+            (
+                jest.mocked(registry.getRegistries)().ghcr as unknown as {
+                    getTags: jest.Mock;
+                }
+            ).getTags.mockResolvedValue(['1.0.0', '1.0.1', '2.0.0']);
+
+        test('a patch held by a cool-down is installed by the docker trigger at the first watch after the delay is lowered', async () => {
+            resetUpdateState();
+            const dockerTrigger = new RecordingDockerTrigger();
+            await dockerTrigger.register('trigger', 'docker', 'held', {
+                auto: true,
+            });
+            registeredReportHandlers.push(
+                ...jest
+                    .mocked(event.registerContainerReport)
+                    .mock.calls.map(([handler]) => handler)
+                    .filter((h) => !registeredReportHandlers.includes(h)),
+            );
+            withPatchTags();
+            configureContainers([
+                withRoleFilter(
+                    makeMockContainerInfo('c-cd-r1', 'j9'),
+                    'update',
+                ),
+            ]);
+            await restartWatcher({ delay: '3650d', delayfrom: 'detected' });
+            await watch();
+            expect(dockerTrigger.calls).toHaveLength(0);
+
+            await restartWatcher({
+                delay: '0s',
+                delayfrom: 'detected',
+                triggeratstart: false,
+            });
+            await watch();
+            expect(dockerTrigger.calls).toHaveLength(1);
+            expect(dockerTrigger.calls[0].result?.tag).toBe('1.0.1');
+            resetUpdateState();
+        });
+
+        test('a patch held by a cool-down with a notify filter is announced exactly once when released', async () => {
+            withPatchTags();
+            configureContainers([
+                withRoleFilter(
+                    makeMockContainerInfo('c-cd-r2', 'j9n'),
+                    'notify',
+                ),
+            ]);
+            await restartWatcher({ delay: '3650d', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(0);
+
+            await restartWatcher({ delay: '0s', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+            expect(simpleTrigger.simpleCalls[0].result?.tag).toBe('1.0.1');
+
+            await watch();
+            await restartWatcher({ delay: '0s', delayfrom: 'detected' });
+            await watch();
+            expect(simpleTrigger.simpleCalls).toHaveLength(1);
+        });
+
+        test('a new tag outside the update filter does not delay a pending patch past that scheduled watch', async () => {
+            const ghcr = withPatchTags();
+            configureContainers([
+                withRoleFilter(
+                    makeMockContainerInfo('c-cd-r3', 'j9o'),
+                    'update',
+                ),
+            ]);
+            // Watched before the docker trigger was set up: known, not installed.
+            await watch();
+            resetUpdateState();
+            const dockerTrigger = new RecordingDockerTrigger();
+            await dockerTrigger.register('trigger', 'docker', 'overall', {
+                auto: true,
+            });
+            registeredReportHandlers.push(
+                ...jest
+                    .mocked(event.registerContainerReport)
+                    .mock.calls.map(([handler]) => handler)
+                    .filter((h) => !registeredReportHandlers.includes(h)),
+            );
+            expect(dockerTrigger.calls).toHaveLength(0);
+
+            // A major comes out: the default result changes, the patch does not.
+            ghcr.mockResolvedValue(['1.0.0', '1.0.1', '2.0.0', '3.0.0']);
+            await watch();
+            expect(dockerTrigger.calls).toHaveLength(1);
+            expect(dockerTrigger.calls[0].result?.tag).toBe('1.0.1');
+            resetUpdateState();
+        });
+
         test('an update held under 1d is reported once after the delay is lowered to 0s and WUD restarts', async () => {
             configureContainers([makeMockContainerInfo('c-cd-1', 'prowlarr')]);
             await restartWatcher({ delay: '1d', delayfrom: 'detected' });

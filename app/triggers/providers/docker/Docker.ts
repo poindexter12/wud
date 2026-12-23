@@ -1773,9 +1773,15 @@ class Docker extends Trigger {
      * Reports outside the schedule (events, startup) still need a change.
      */
     private withPendingUpdate(report: ContainerReport): ContainerReport {
+        // What counts is the change of this trigger's own role: the default
+        // result can change (a new major, a cool-down ending) while the
+        // update the filters allow stays the same and is still not applied.
+        const role = this.getTagRole();
+        const roleChanged =
+            (role && report?.changedRoles?.[role]) ?? report?.changed;
         if (
             !report?.scheduled ||
-            report.changed ||
+            roleChanged ||
             !this.configuration.once ||
             !report.container ||
             !this.getRoleContainer(report.container).updateAvailable

@@ -1674,6 +1674,26 @@ export function getRoleContainer(
 }
 
 /**
+ * Whether a role's update leaves a cool-down now. The held state is stored
+ * for the container, not for each role, so a held row is released for its
+ * roles at the watch that releases the container itself, and only once.
+ */
+function hasRoleLeftCooldown(
+    containerInDb: Container,
+    roleInDb: Container,
+    container: Container,
+    roleContainer: Container,
+): boolean {
+    if (containerInDb.cooldownState === 'held') {
+        return Boolean(container.updateAvailable);
+    }
+    if (containerInDb.cooldownState === 'released') {
+        return false;
+    }
+    return hasTransitionedOutOfCooldown(roleInDb, roleContainer);
+}
+
+/**
  * Tell, for each role that overrides the default tag filters, whether its
  * result changed since the stored container (or is available, without one).
  * @returns undefined when no role has an override
@@ -1692,7 +1712,12 @@ export function getChangedRoles(
                 Boolean(roleContainer.updateAvailable) &&
                 (!roleInDb ||
                     Boolean(roleInDb.resultChanged?.(roleContainer)) ||
-                    hasTransitionedOutOfCooldown(roleInDb, roleContainer));
+                    hasRoleLeftCooldown(
+                        containerInDb,
+                        roleInDb,
+                        container,
+                        roleContainer,
+                    ));
         }
     }
     return Object.keys(changedRoles).length > 0 ? changedRoles : undefined;
