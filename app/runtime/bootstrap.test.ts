@@ -86,6 +86,26 @@ describe('bootstrap', () => {
         expect(api.init).toHaveBeenCalledTimes(1);
     });
 
+    test('server mode removes an update marker left by a previous process (fork)', async () => {
+        const fs = require('fs');
+        const os = require('os');
+        const path = require('path');
+        const { wudEnvVars } = require('../configuration');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wud-boot-'));
+        const marker = path.join(dir, 'updating');
+        wudEnvVars.WUD_UPDATE_MARKER = marker;
+        try {
+            fs.writeFileSync(marker, '{"pid":1,"updates":[]}\n');
+            await bootstrap({ mode: 'oneshot' });
+            expect(fs.existsSync(marker)).toBe(true);
+            await bootstrap({ mode: 'server' });
+            expect(fs.existsSync(marker)).toBe(false);
+        } finally {
+            delete wudEnvVars.WUD_UPDATE_MARKER;
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     test('oneshot mode should only register components', async () => {
         const store = await import('../store');
         const { bootstrapAuth } = await import('../store/auth_bootstrap');

@@ -32,7 +32,45 @@ If you are upgrading from an older version of WUD that used LokiJS (`wud.json`),
     supported="File name">
     Name of the SQLite database file
   </ConfigOption>
+
+  <ConfigOption
+    name="WUD_UPDATE_MARKER"
+    type="path"
+    required={false}
+    defaultValue="$WUD_STORE_PATH/updating"
+    supported="File path">
+    File that exists while the Docker or Docker Compose trigger updates a container (fork)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_SHUTDOWN_DRAINTIMEOUT"
+    type="number"
+    required={false}
+    defaultValue="0"
+    supported="Milliseconds">
+    How long a stopping WUD waits for the updates in progress (fork)
+  </ConfigOption>
 </ConfigList>
+
+### Updates in progress (fork)
+
+While the Docker or Docker Compose trigger updates a container (hooks, pull,
+recreation and the rollback health gate included), WUD keeps a file at
+`WUD_UPDATE_MARKER` (`updating` in the store folder by default). It is written
+atomically and holds JSON: the WUD process `pid`, `since` (when the first of the
+current updates started) and `updates`, one entry per container (`key`,
+`watcher`, `container`, `startedAt`). It is rewritten when an update starts or
+ends and removed when the last one ends. A process that is killed can leave it
+behind, so WUD removes it at startup; treat it as current only while WUD runs
+and was started before `since`.
+
+On `SIGTERM` or `SIGINT` (`docker stop`), WUD stops its scheduled and
+event-driven watches and refuses to start any new update. It then waits up to
+`WUD_SHUTDOWN_DRAINTIMEOUT` milliseconds for the updates already running to
+finish, health gate included, before it closes the store and exits. The forced
+exit comes 10 seconds after that. Give `docker stop -t` more than the drain
+timeout plus 10 seconds, or Docker kills WUD first. An update still running at
+the timeout is cut off and its marker is left in place.
 
 ### Examples
 

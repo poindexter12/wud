@@ -24,6 +24,7 @@ jest.mock('../api', () => ({
 
 jest.mock('../registry', () => ({
     deregisterAll: jest.fn().mockResolvedValue(undefined),
+    getState: jest.fn(() => ({ watcher: {} })),
 }));
 
 jest.mock('../store', () => ({
@@ -173,5 +174,114 @@ describe('shutdown', () => {
 
         expect(isShutdownInProgress()).toBe(true);
         processOnSpy.mockRestore();
+    });
+});
+
+describe('shutdown drain (fork)', () => {
+    const updates = require('./updates');
+    const { getDrainTimeoutMs } = require('./shutdown');
+    const { wudEnvVars } = require('../configuration');
+    let mockExit: jest.Mock;
+    const flush = async () => {
+        for (let i = 0; i < 50; i += 1) {
+            await Promise.resolve();
+        }
+    };
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        jest.useFakeTimers();
+        resetShutdownState();
+        updates.resetUpdates();
+        mockExit = jest.fn();
+    });
+
+    afterEach(() => {
+        resetShutdownState();
+        updates.resetUpdates();
+        delete wudEnvVars.WUD_SHUTDOWN_DRAINTIMEOUT;
+        jest.useRealTimers();
+    });
+
+    test('stops the watchers, refuses new updates, finishes the running one, then shuts down', async () => {
+        const api = await import('../api');
+        const registry = await import('../registry');
+        const store = await import('../store');
+        const order: string[] = [];
+        const watcher = {
+            deregisterComponent: jest.fn(async () => {
+                order.push('watcher.stop');
+            }),
+        };
+        (registry.getState as jest.Mock).mockReturnValue({
+            watcher: { 'docker.local': watcher },
+        });
+        (api.close as jest.Mock).mockImplementation(async () => {
+            order.push('api.close');
+        });
+        (store.close as jest.Mock).mockImplementation(() => {
+            order.push('store.close');
+        });
+
+        updates.beginUpdate('local/web', { container: 'web' });
+        const done = shutdown('SIGTERM', {
+            exit: mockExit,
+            drainTimeoutMs: 60_000,
+        });
+        expect(updates.isRefusingUpdates()).toBe(true);
+        await flush();
+        jest.advanceTimersByTime(30_000);
+        await flush();
+
+        // Still draining: the store is open and nothing has exited.
+        expect(watcher.deregisterComponent).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['watcher.stop']);
+        expect(store.close).not.toHaveBeenCalled();
+        expect(mockExit).not.toHaveBeenCalled();
+
+        updates.endUpdate('local/web');
+        await done;
+        expect(order).toEqual(['watcher.stop', 'api.close', 'store.close']);
+        expect(mockExit).toHaveBeenCalledWith(0);
+    });
+
+    test('shuts down at the drain timeout when an update is still running', async () => {
+        const store = await import('../store');
+        updates.beginUpdate('local/web', { container: 'web' });
+        const done = shutdown('SIGTERM', {
+            exit: mockExit,
+            drainTimeoutMs: 1_000,
+        });
+        await flush();
+        expect(store.close).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1_000);
+        await done;
+        expect(store.close).toHaveBeenCalledTimes(1);
+        expect(mockExit).toHaveBeenCalledWith(0);
+        expect(updates.getUpdatesInProgress()).toEqual(['local/web']);
+    });
+
+    test('the fallback timer is extended by the drain timeout', async () => {
+        const api = await import('../api');
+        (api.close as jest.Mock).mockImplementation(
+            () => new Promise(() => {}),
+        );
+        shutdown('SIGTERM', {
+            exit: mockExit,
+            timeoutMs: 10_000,
+            drainTimeoutMs: 20_000,
+        });
+        jest.advanceTimersByTime(29_999);
+        expect(mockExit).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(mockExit).toHaveBeenCalledWith(1);
+    });
+
+    test('WUD_SHUTDOWN_DRAINTIMEOUT is read in milliseconds, 0 by default', () => {
+        expect(getDrainTimeoutMs()).toBe(0);
+        wudEnvVars.WUD_SHUTDOWN_DRAINTIMEOUT = '90000';
+        expect(getDrainTimeoutMs()).toBe(90_000);
+        wudEnvVars.WUD_SHUTDOWN_DRAINTIMEOUT = '1.5m';
+        expect(getDrainTimeoutMs()).toBe(0);
     });
 });

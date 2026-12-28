@@ -1,3 +1,8 @@
+import {
+    beginUpdate,
+    endUpdate,
+    isRefusingUpdates,
+} from '../../../runtime/updates';
 import fs from 'fs/promises';
 import path from 'path';
 import yaml, { isMap, isScalar, Scalar } from 'yaml';
@@ -1085,6 +1090,25 @@ class Dockercompose extends Docker {
      * @returns {Promise<void>}
      */
     async triggerBatch(containers) {
+        // Fork: the whole stack update (pulls, compose file, waves) counts
+        // as in progress, not only each container's own swap.
+        if (isRefusingUpdates()) {
+            throw new Error(
+                'WUD is shutting down; the compose update was not started',
+            );
+        }
+        const key = `compose:${this.getId()}:${process.hrtime.bigint()}`;
+        beginUpdate(key, {
+            container: (containers || []).map((c) => c.name).join(','),
+        });
+        try {
+            return await this.runTriggerBatch(containers);
+        } finally {
+            endUpdate(key);
+        }
+    }
+
+    private async runTriggerBatch(containers) {
         const containersToUpdate = containers
             .filter((c) => c.updateAvailable)
             .filter((c) => {

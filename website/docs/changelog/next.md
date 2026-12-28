@@ -29,3 +29,4 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [TRIGGER] Count a restart loop (`State.Restarting`, a rising restart count) as a crash in the health check and the grace-period smoke test
 - 🐛 [TRIGGER] Choose the `ROLLBACKMODENOHEALTH` mode from the replacement's declared health check, so one that crashes at once is not rolled back
 - 🐛 [TRIGGER] Accept `THRESHOLD=patch-only`, which the threshold check supported but the configuration refused
+- ✨ [TRIGGER] Show the updates in progress in a marker file (`WUD_UPDATE_MARKER`, `updating` in the store folder by default), removed at startup, and on shutdown refuse new updates and wait up to `WUD_SHUTDOWN_DRAINTIMEOUT` for the running ones

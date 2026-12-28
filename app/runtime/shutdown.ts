@@ -4,12 +4,19 @@
  * closes the store, and terminates cleanly with a fallback safety timer.
  */
 import logger from '../log';
+import { wudEnvVars } from '../configuration';
+import {
+    getUpdatesInProgress,
+    refuseNewUpdates,
+    waitForUpdates,
+} from './updates';
 
 const log = logger.child({ component: 'shutdown' });
 
 export interface ShutdownOptions {
     signal?: string;
     timeoutMs?: number;
+    drainTimeoutMs?: number;
     exit?: (code: number) => void;
 }
 
@@ -19,6 +26,26 @@ let fallbackTimer: NodeJS.Timeout | undefined;
 let handlersRegistered = false;
 let sigtermHandler: (() => void) | undefined;
 let sigintHandler: (() => void) | undefined;
+
+/**
+ * How long to wait for updates in progress on shutdown (fork):
+ * WUD_SHUTDOWN_DRAINTIMEOUT in milliseconds, 0 (no wait) by default.
+ */
+export function getDrainTimeoutMs(): number {
+    const raw = (wudEnvVars as Record<string, string | undefined>)
+        .WUD_SHUTDOWN_DRAINTIMEOUT;
+    if (raw === undefined || raw === '') {
+        return 0;
+    }
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 0) {
+        log.warn(
+            `Ignoring WUD_SHUTDOWN_DRAINTIMEOUT=${raw} (not a whole number of milliseconds)`,
+        );
+        return 0;
+    }
+    return value;
+}
 
 /**
  * Returns true if graceful shutdown is currently executing.
@@ -40,7 +67,10 @@ export async function shutdown(
     }
 
     isShuttingDown = true;
-    const timeoutMs = options.timeoutMs ?? 10000;
+    // Fork: refuse new updates at once, then drain the running ones.
+    refuseNewUpdates();
+    const drainTimeoutMs = options.drainTimeoutMs ?? getDrainTimeoutMs();
+    const timeoutMs = (options.timeoutMs ?? 10000) + drainTimeoutMs;
     const exit = options.exit ?? ((code: number) => process.exit(code));
 
     log.info(`Received ${signal}, initiating graceful shutdown`);
@@ -58,6 +88,41 @@ export async function shutdown(
     }
 
     shutdownPromise = (async () => {
+        // 0. Fork: stop the watchers' schedules (cron, events) but keep them,
+        // their Docker clients and the store for the updates still running,
+        // then wait for those up to the drain timeout.
+        try {
+            const registry = await import('../registry');
+            const watchers = Object.values(
+                registry.getState?.()?.watcher ?? {},
+            ) as { deregisterComponent?: () => Promise<void> }[];
+            await Promise.all(
+                watchers.map(async (watcher) => {
+                    try {
+                        await watcher.deregisterComponent?.();
+                    } catch (e: any) {
+                        log.warn(`Error stopping a watcher: ${e.message}`);
+                    }
+                }),
+            );
+        } catch (e: any) {
+            log.error(`Error stopping the watchers: ${e.message}`);
+        }
+        const inProgress = getUpdatesInProgress();
+        if (inProgress.length > 0) {
+            log.info(
+                `Waiting up to ${drainTimeoutMs}ms for ${inProgress.length} update(s) in progress (${inProgress.join(', ')})`,
+            );
+            const drained = await waitForUpdates(drainTimeoutMs);
+            if (drained) {
+                log.info('Updates in progress finished');
+            } else {
+                log.warn(
+                    `Updates still in progress at shutdown: ${getUpdatesInProgress().join(', ')}`,
+                );
+            }
+        }
+
         // 1. Stop API server (close listeners, reject incoming requests, close active and idle sockets)
         try {
             const api = await import('../api');

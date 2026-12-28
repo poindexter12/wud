@@ -3312,6 +3312,129 @@ test('trigger should execute pre-hooks and post-hooks during update', async () =
     postSpy.mockRestore();
 });
 
+describe('update marker and shutdown refusal (fork)', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const { wudEnvVars } = require('../../../configuration');
+    const updates = require('../../../runtime/updates');
+    let dir;
+    let marker;
+    const container = () => ({
+        updateAvailable: true,
+        watcher: 'test',
+        id: '123456789',
+        name: 'container-name',
+        image: {
+            name: 'test/test',
+            registry: { name: 'hub', url: 'my-registry' },
+        },
+        updateKind: { remoteValue: '4.5.6' },
+    });
+    const readMarker = () =>
+        fs.existsSync(marker)
+            ? JSON.parse(fs.readFileSync(marker, 'utf8'))
+            : undefined;
+
+    beforeEach(() => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wud-marker-'));
+        marker = path.join(dir, 'updating');
+        wudEnvVars.WUD_UPDATE_MARKER = marker;
+    });
+    afterEach(() => {
+        updates.resetUpdates();
+        delete wudEnvVars.WUD_UPDATE_MARKER;
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    test('the marker lists the container during an update with hooks, and is gone after', async () => {
+        const configuration = docker.configuration;
+        docker.configuration = {
+            ...configurationValid,
+            hooks: [{ type: 'exec', phase: 'pre', command: 'true' }],
+        };
+        let seenInHook;
+        const preSpy = jest
+            .spyOn(HookManager, 'runPreHooks')
+            .mockImplementation(async () => {
+                seenInHook = readMarker();
+            });
+        const postSpy = jest
+            .spyOn(HookManager, 'runPostHooks')
+            .mockResolvedValue(undefined);
+        try {
+            await docker.trigger(container());
+        } finally {
+            preSpy.mockRestore();
+            postSpy.mockRestore();
+            docker.configuration = configuration;
+        }
+        expect(seenInHook).toMatchObject({
+            pid: process.pid,
+            updates: [
+                {
+                    key: 'test/container-name',
+                    watcher: 'test',
+                    container: 'container-name',
+                },
+            ],
+        });
+        expect(readMarker()).toBeUndefined();
+    });
+
+    test('the marker covers an update without hooks too (at the pull of the new image)', async () => {
+        expect(docker.configuration.hooks ?? []).toEqual([]);
+        let seenAtStop;
+        const original = docker.pullImage.bind(docker);
+        const stopSpy = jest
+            .spyOn(docker, 'pullImage')
+            .mockImplementation(async (...args) => {
+                seenAtStop = readMarker();
+                return original(...args);
+            });
+        try {
+            await docker.trigger(container());
+        } finally {
+            stopSpy.mockRestore();
+        }
+        expect(seenAtStop?.updates?.map((u) => u.container)).toEqual([
+            'container-name',
+        ]);
+        expect(readMarker()).toBeUndefined();
+    });
+
+    test('the marker is removed when the update fails', async () => {
+        const preSpy = jest
+            .spyOn(HookManager, 'runPreHooks')
+            .mockRejectedValue(new Error('Pre-hook backup failed'));
+        try {
+            await expect(docker.trigger(container())).rejects.toThrow(
+                'Pre-hook backup failed',
+            );
+        } finally {
+            preSpy.mockRestore();
+        }
+        expect(readMarker()).toBeUndefined();
+    });
+
+    test('once shutdown refuses updates, a new one is not started', async () => {
+        updates.refuseNewUpdates();
+        const stopSpy = jest.spyOn(docker, 'stopContainer');
+        const preSpy = jest.spyOn(HookManager, 'runPreHooks');
+        try {
+            await expect(docker.trigger(container())).rejects.toThrow(
+                'WUD is shutting down; the update of container container-name was not started',
+            );
+            expect(preSpy).not.toHaveBeenCalled();
+            expect(stopSpy).not.toHaveBeenCalled();
+            expect(readMarker()).toBeUndefined();
+        } finally {
+            stopSpy.mockRestore();
+            preSpy.mockRestore();
+        }
+    });
+});
+
 test('trigger should abort and NOT stop container if pre-hook fails (Quality Gate)', async () => {
     const preSpy = jest
         .spyOn(HookManager, 'runPreHooks')

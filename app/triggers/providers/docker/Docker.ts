@@ -6,6 +6,12 @@ import Trigger, {
     ContainerReport,
 } from '../Trigger';
 import * as event from '../../../event';
+import {
+    beginUpdate,
+    endUpdate,
+    isRefusingUpdates,
+    resetUpdates,
+} from '../../../runtime/updates';
 import { getState } from '../../../registry';
 import { Container, ContainerImage, fullName } from '../../../model/container';
 import { getUpstreamRefusalReason } from '../upstream';
@@ -63,9 +69,6 @@ const RETRY_AFTER_MESSAGE = /retry-after:\s*([\d.]+)\s*(µs|us|ms|s)?/i;
 
 const inFlightImagePreloads = new Map<string, Promise<void>>();
 
-/** Containers being updated, by watcher and container name. */
-const updatesInProgress = new Set<string>();
-
 /**
  * Update targets that were rolled back, by watcher and container name.
  * Keyed on the name rather than the container id: a rollback or a recreate
@@ -112,7 +115,7 @@ function forgetRolledBackUpdate(key: string): void {
  * Forget every remembered rollback and update in progress (tests only).
  */
 export function resetUpdateState(): void {
-    updatesInProgress.clear();
+    resetUpdates();
     rolledBackUpdates.clear();
 }
 
@@ -1834,16 +1837,26 @@ class Docker extends Trigger {
         opts: PerformUpdateOptions = {},
     ): Promise<SwapOutcome | undefined> {
         const key = getUpdateKey(container);
-        if (updatesInProgress.has(key)) {
+        // Shutting down: start nothing new (the running ones are drained).
+        if (isRefusingUpdates()) {
+            throw new Error(
+                `WUD is shutting down; the update of container ${container.name} was not started`,
+            );
+        }
+        if (
+            !beginUpdate(key, {
+                watcher: container.watcher,
+                container: container.name,
+            })
+        ) {
             throw new Error(
                 `Container ${container.name} is already being updated`,
             );
         }
-        updatesInProgress.add(key);
         try {
             return await this.runPerformUpdate(container, opts);
         } finally {
-            updatesInProgress.delete(key);
+            endUpdate(key);
         }
     }
 

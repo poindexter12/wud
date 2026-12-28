@@ -93,6 +93,9 @@ export async function bootstrap(options: { mode: RunMode }) {
     const api = await import('../api');
 
     await store.store.init();
+    // Fork: nothing can be in progress in a fresh process.
+    const { clearUpdateMarker } = await import('./updates');
+    clearUpdateMarker();
     await bootstrapAuth();
     prometheus.init();
     await registry.init();
