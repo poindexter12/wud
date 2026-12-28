@@ -5,6 +5,23 @@ import { Request } from 'express';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/**
+ * A path segment that set-value (used before) turned into an array index:
+ * a non-blank string that reads as an integer, e.g. the 0 of HOOKS_0_COMMAND.
+ */
+function toIndex(key: string): number | undefined {
+    if (key.trim() === '') {
+        return undefined;
+    }
+    const number = Number(key);
+    return Number.isInteger(number) ? number : undefined;
+}
+
+/**
+ * Set a value at a dotted path, creating what is missing on the way the way
+ * set-value did: an array when the next segment is an index (so
+ * HOOKS_0_COMMAND gives hooks: [{ command }]), an object otherwise.
+ */
 function setNestedValue(
     target: Record<string, unknown>,
     path: string,
@@ -13,25 +30,25 @@ function setNestedValue(
     if (!path) {
         return;
     }
-    const keys = path.split('.');
-    let current: Record<string, unknown> = target;
+    const keys: (string | number)[] = path
+        .split('.')
+        .map((key) => toIndex(key) ?? key);
+    let current: Record<string | number, unknown> = target;
     for (let i = 0; i < keys.length; i += 1) {
         const key = keys[i];
-        if (FORBIDDEN_KEYS.has(key)) {
+        if (FORBIDDEN_KEYS.has(String(key))) {
             return;
         }
         if (i === keys.length - 1) {
             current[key] = value;
         } else {
             const next = current[key];
-            if (
-                next === null ||
-                typeof next !== 'object' ||
-                Array.isArray(next)
-            ) {
+            if (typeof keys[i + 1] === 'number' && !Array.isArray(next)) {
+                current[key] = [];
+            } else if (next === null || typeof next !== 'object') {
                 current[key] = {};
             }
-            current = current[key] as Record<string, unknown>;
+            current = current[key] as Record<string | number, unknown>;
         }
     }
 }

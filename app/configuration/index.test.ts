@@ -482,3 +482,55 @@ describe('getMcpConfiguration', () => {
         expect(() => configuration.getMcpConfiguration()).toThrow();
     });
 });
+
+describe('indexed environment variables (fork)', () => {
+    test('get should build an array for a numeric path segment, as set-value did', () => {
+        expect(
+            configuration.get('wud.trigger', {
+                WUD_TRIGGER_DOCKER_X_HOOKS_0_TYPE: 'exec',
+                WUD_TRIGGER_DOCKER_X_HOOKS_0_PHASE: 'pre',
+                WUD_TRIGGER_DOCKER_X_HOOKS_0_COMMAND: 'echo pre',
+                WUD_TRIGGER_DOCKER_X_HOOKS_1_TYPE: 'exec',
+                WUD_TRIGGER_DOCKER_X_HOOKS_1_PHASE: 'post',
+                WUD_TRIGGER_DOCKER_X_HOOKS_1_COMMAND: 'echo post',
+                WUD_TRIGGER_DOCKER_X_PRUNE: 'true',
+            }),
+        ).toStrictEqual({
+            docker: {
+                x: {
+                    hooks: [
+                        { type: 'exec', phase: 'pre', command: 'echo pre' },
+                        { type: 'exec', phase: 'post', command: 'echo post' },
+                    ],
+                    prune: 'true',
+                },
+            },
+        });
+    });
+
+    test('get should keep a single indexed entry an array', () => {
+        const conf = configuration.get('wud.trigger', {
+            WUD_TRIGGER_DOCKER_X_HOOKS_0_COMMAND: 'echo pre',
+        });
+        expect(Array.isArray(conf.docker.x.hooks)).toBe(true);
+        expect(conf.docker.x.hooks).toEqual([{ command: 'echo pre' }]);
+    });
+
+    test('get should keep non-numeric segments as objects', () => {
+        expect(
+            configuration.get('wud.watcher', {
+                WUD_WATCHER_LOCAL_HOST: 'h',
+                WUD_WATCHER_LOCAL_TAG_DEFAULT: 'd',
+            }),
+        ).toStrictEqual({ local: { host: 'h', tag: { default: 'd' } } });
+    });
+
+    test('get should still ignore forbidden keys', () => {
+        const conf = configuration.get('wud.trigger', {
+            WUD_TRIGGER___PROTO___X: 'x',
+            WUD_TRIGGER_DOCKER_CONSTRUCTOR_X: 'x',
+        });
+        expect(({} as Record<string, unknown>).x).toBeUndefined();
+        expect(conf.docker?.constructor).toBe(Object);
+    });
+});
