@@ -995,9 +995,14 @@ export class Docker extends Watcher {
             { maxRandomDelay: this.configuration.jitter },
         );
 
-        // Only watch at start if the feature is enabled AND the state store is empty
+        // Only watch at start if the feature is enabled AND the store holds no
+        // container of this watcher (fork: a watcher added to a populated store
+        // still watches at start)
         this.configuration.watchatstart =
-            this.configuration.watchatstart && storedContainers.length === 0;
+            this.configuration.watchatstart &&
+            !storedContainers.some(
+                (container) => container.watcher === this.name,
+            );
 
         // watch at startup if enabled (after all components have been registered)
         if (this.configuration.watchatstart) {

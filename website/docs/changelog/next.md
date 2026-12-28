@@ -32,3 +32,4 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - ✨ [TRIGGER] Show the updates in progress in a marker file (`WUD_UPDATE_MARKER`, `updating` in the store folder by default), removed at startup, and on shutdown refuse new updates and wait up to `WUD_SHUTDOWN_DRAINTIMEOUT` for the running ones
 - 🐛 [TRIGGER] Self-update: give the helper the host path of a Docker socket that WUD reaches through a mounted folder
 - ✨ [TRIGGER] Self-update: send the success event from the new WUD, and after a failure a rollback event, holding that version like a rolled-back update
+- 🐛 [WATCHER] Docker: watch at start a watcher whose containers are not in the store yet, even when other watchers' are

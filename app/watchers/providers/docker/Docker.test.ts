@@ -1123,12 +1123,51 @@ describe('Docker Watcher', () => {
         });
 
         test('should set watchatstart based on store state', async () => {
-            storeContainer.getContainers.mockReturnValue([{ id: 'existing' }]);
+            storeContainer.getContainers.mockReturnValue([
+                { id: 'existing', watcher: 'test' },
+            ]);
             await docker.register('watcher', 'docker', 'test', {
                 watchatstart: true,
             });
             docker.init();
             expect(docker.configuration.watchatstart).toBe(false);
+        });
+
+        test('a watcher added to a populated store still watches at start (fork)', async () => {
+            storeContainer.getContainers.mockReturnValue([
+                { id: 'a1', watcher: 'a', labels: {} },
+                { id: 'a2', watcher: 'a', labels: {} },
+            ]);
+            const watcherA = new Docker();
+            const watcherB = new Docker();
+            await watcherA.register('watcher', 'docker', 'a', {
+                watchatstart: true,
+                watchevents: false,
+            });
+            await watcherB.register('watcher', 'docker', 'b', {
+                watchatstart: true,
+                watchevents: false,
+            });
+            const sweepA = jest
+                .spyOn(watcherA, 'sanitizeStoredContainers')
+                .mockResolvedValue(undefined);
+            const sweepB = jest
+                .spyOn(watcherB, 'sanitizeStoredContainers')
+                .mockResolvedValue(undefined);
+            try {
+                watcherA.init();
+                watcherB.init();
+                expect(watcherA.configuration.watchatstart).toBe(false);
+                expect(watcherA.watchCronTimeout).toBeUndefined();
+                expect(watcherB.configuration.watchatstart).toBe(true);
+                expect(watcherB.watchCronTimeout).toBeDefined();
+                // The label sweep runs for the watcher whose rows are kept.
+                expect(sweepA).toHaveBeenCalledTimes(1);
+                expect(sweepB).not.toHaveBeenCalled();
+            } finally {
+                await watcherA.deregisterComponent();
+                await watcherB.deregisterComponent();
+            }
         });
 
         test('should respect watchatstart=false even if store is empty', async () => {
