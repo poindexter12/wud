@@ -376,3 +376,106 @@ describe('rollback', () => {
         );
     });
 });
+
+describe('environment variable names (fork pin)', () => {
+    // Scripts run by the command trigger read these names; they must not
+    // change when the way containers are flattened changes.
+    const container = {
+        id: 'abc123',
+        name: 'web',
+        displayName: 'web',
+        watcher: 'local',
+        status: 'running',
+        image: {
+            id: 'sha256:image',
+            registry: { name: 'hub', url: 'https://registry-1.docker.io/v2' },
+            name: 'example/web',
+            tag: { value: '1.2.3', semver: true },
+            digest: { watch: false, repo: 'sha256:repo' },
+            architecture: 'amd64',
+            os: 'linux',
+        },
+        labels: {
+            'example.wud.track': 'patch',
+            'com.docker.compose.project': 'shop',
+            'com.docker.compose.service': 'web',
+            'org.opencontainers.image.ref-name': 'web',
+        },
+        result: {
+            tag: '1.2.4',
+            changelogUrl: 'https://example.com/changelog',
+        },
+        updateAvailable: true,
+        updateKind: {
+            kind: 'tag',
+            localValue: '1.2.3',
+            remoteValue: '1.2.4',
+            semverDiff: 'patch',
+        },
+    } as unknown as Container;
+
+    test('getContainerEnvVars keeps the names scripts rely on', () => {
+        const env = Command.getContainerEnvVars(container);
+        expect(env).toMatchObject({
+            id: 'abc123',
+            name: 'web',
+            display_name: 'web',
+            watcher: 'local',
+            image_name: 'example/web',
+            image_tag_value: '1.2.3',
+            image_registry_name: 'hub',
+            update_available: true,
+            update_kind_kind: 'tag',
+            update_kind_local_value: '1.2.3',
+            update_kind_remote_value: '1.2.4',
+            update_kind_semver_diff: 'patch',
+            result_tag: '1.2.4',
+            result_changelog_url: 'https://example.com/changelog',
+            labels_example_wud_track: 'patch',
+            labels_com_docker_compose_project: 'shop',
+            labels_com_docker_compose_service: 'web',
+            labels_org_opencontainers_image_ref_name: 'web',
+            compose_project: 'shop',
+            WUD_CONTAINER_COMPOSE_PROJECT: 'shop',
+        });
+        expect(JSON.parse(env.container_json)).toEqual(container);
+    });
+
+    test('triggerRollback adds the rollback names to the container ones', async () => {
+        const cmd = new Command();
+        await cmd.register('trigger', 'command', 'test', {
+            cmd: 'echo test',
+            auto: false,
+            events: 'rollback',
+        });
+        const runCommand = jest
+            .spyOn(cmd, 'runCommand')
+            .mockResolvedValue(undefined as never);
+        await cmd.triggerRollback({
+            scope: 'container',
+            status: 'failed',
+            reason: 'unhealthy',
+            oldImageRef: 'example/web:1.2.3',
+            newImageRef: 'example/web:1.2.4',
+            error: { step: 'gate', message: 'unhealthy' },
+            container,
+        } as unknown as RollbackReport);
+        const env = runCommand.mock.calls[0][0] as Record<string, string>;
+        expect(env).toMatchObject({
+            update_event: 'rollback',
+            name: 'web',
+            rollback_scope: 'container',
+            rollback_status: 'failed',
+            rollback_reason: 'unhealthy',
+            rollback_old_image: 'example/web:1.2.3',
+            rollback_new_image: 'example/web:1.2.4',
+            rollback_error_step: 'gate',
+            rollback_error_message: 'unhealthy',
+            update_kind_local_value: '1.2.3',
+            update_kind_remote_value: '1.2.4',
+            labels_example_wud_track: 'patch',
+            compose_project: 'shop',
+        });
+        expect(Object.keys(env)).toContain('rollback_json');
+    });
+});
