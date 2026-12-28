@@ -30,3 +30,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [TRIGGER] Choose the `ROLLBACKMODENOHEALTH` mode from the replacement's declared health check, so one that crashes at once is not rolled back
 - 🐛 [TRIGGER] Accept `THRESHOLD=patch-only`, which the threshold check supported but the configuration refused
 - ✨ [TRIGGER] Show the updates in progress in a marker file (`WUD_UPDATE_MARKER`, `updating` in the store folder by default), removed at startup, and on shutdown refuse new updates and wait up to `WUD_SHUTDOWN_DRAINTIMEOUT` for the running ones
+- 🐛 [TRIGGER] Self-update: give the helper the host path of a Docker socket that WUD reaches through a mounted folder
+- ✨ [TRIGGER] Self-update: send the success event from the new WUD, and after a failure a rollback event, holding that version like a rolled-back update

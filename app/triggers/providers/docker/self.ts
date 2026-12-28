@@ -1,4 +1,5 @@
 import fs from 'fs';
+import path from 'path';
 import Dockerode from 'dockerode';
 import { Logger } from 'pino';
 import { smokeTest, waitForHealthy as waitForHealthyVerdict } from './health';
@@ -118,6 +119,19 @@ export function isRunningInContainer(
     return false;
 }
 
+/**
+ * What the WUD that comes up after the helper exits needs to report the
+ * self-update (fork): the container as the trigger saw it, and its key and
+ * target for the rolled-back hold.
+ */
+export interface SelfUpdateNotice {
+    container: Record<string, unknown>;
+    key: string;
+    target: string;
+    oldImageRef?: string;
+    newImageRef?: string;
+}
+
 /** Everything the helper needs to swap the WUD container. */
 export interface SelfUpdatePayload {
     /** Id of the WUD container to replace. */
@@ -140,6 +154,65 @@ export interface SelfUpdatePayload {
     multinetworkfallback?: boolean;
     /** How long to wait for the replacement to become healthy. */
     healthTimeoutMs: number;
+    /** Fork: what to report once the helper has exited. */
+    notice?: SelfUpdateNotice;
+}
+
+/**
+ * Host path of the Docker socket WUD reaches at `socketPath` (fork).
+ *
+ * The helper is created through the Docker API, so its bind source must be a
+ * path on the Docker host, not inside WUD. When `socketPath` lies under one of
+ * WUD's own mounts (e.g. a socket proxy's folder mounted at /sock), it is the
+ * mount's source plus the rest of the path; the deepest mount wins. Otherwise
+ * `socketPath` is returned unchanged, as before (the usual
+ * `/var/run/docker.sock:/var/run/docker.sock`).
+ */
+export function resolveSocketBindSource(
+    selfInspect: Pick<Dockerode.ContainerInspectInfo, 'Mounts'> | undefined,
+    socketPath: string,
+): string {
+    const target = path.posix.normalize(socketPath);
+    let best: { destination: string; source: string } | undefined;
+    for (const mount of selfInspect?.Mounts ?? []) {
+        const destination = mount?.Destination
+            ? path.posix.normalize(mount.Destination).replace(/\/+$/, '') || '/'
+            : undefined;
+        if (!destination || !mount.Source) {
+            continue;
+        }
+        const covers =
+            target === destination ||
+            target.startsWith(destination === '/' ? '/' : `${destination}/`);
+        if (covers && (!best || destination.length > best.destination.length)) {
+            best = { destination, source: mount.Source };
+        }
+    }
+    if (!best) {
+        return socketPath;
+    }
+    const rest = path.posix.relative(best.destination, target);
+    return rest ? path.posix.join(best.source, rest) : best.source;
+}
+
+/**
+ * Read the payload of a helper container from its inspect data (fork).
+ */
+export function readSelfUpdatePayloadFromInspect(
+    inspect: Pick<Dockerode.ContainerInspectInfo, 'Config'> | undefined,
+): SelfUpdatePayload | undefined {
+    const prefix = `${SELF_UPDATE_PAYLOAD_ENV}=`;
+    const entry = inspect?.Config?.Env?.find((value) =>
+        value.startsWith(prefix),
+    );
+    if (!entry) {
+        return undefined;
+    }
+    try {
+        return JSON.parse(entry.slice(prefix.length)) as SelfUpdatePayload;
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -465,6 +538,18 @@ export interface CleanupSelfUpdateHelperOptions {
     pollIntervalMs?: number;
     /** Optional self container id (to avoid attempting to remove the active WUD image). */
     selfContainerId?: string;
+    /**
+     * Fork: called once the helper has exited, before it is removed: with
+     * `applied` on exit code 0, `failed` otherwise.
+     */
+    onOutcome?: (
+        outcome: 'applied' | 'failed',
+        details: {
+            helperId?: string;
+            exitCode?: number;
+            payload?: SelfUpdatePayload;
+        },
+    ) => Promise<void> | void;
 }
 
 function sleepUnref(ms: number): Promise<void> {
@@ -543,6 +628,19 @@ export async function cleanupSelfUpdateHelper(
     }
 
     const exitCode = inspect.State?.ExitCode;
+    if (options.onOutcome) {
+        try {
+            await options.onOutcome(exitCode === 0 ? 'applied' : 'failed', {
+                helperId: inspect.Id,
+                exitCode,
+                payload: readSelfUpdatePayloadFromInspect(inspect),
+            });
+        } catch (e: unknown) {
+            log.warn(
+                `Unable to report the self-update outcome (${e instanceof Error ? e.message : e})`,
+            );
+        }
+    }
     if (exitCode !== 0) {
         log.info(
             `Keeping ${SELF_UPDATE_HELPER_NAME} container for diagnostics (exit code ${exitCode ?? 'unknown'})`,

@@ -65,9 +65,17 @@ export function scheduleSelfUpdateCleanup(): Promise<boolean>[] {
         if (watcher.type !== 'docker' || !watcher.dockerApi || !watcher.log) {
             continue;
         }
-        const task = cleanupSelfUpdateHelper(watcher.dockerApi, watcher.log, {
+        const watcherLog = watcher.log;
+        const task = cleanupSelfUpdateHelper(watcher.dockerApi, watcherLog, {
             prune,
             maxWaitMs,
+            // Fork: report the self-update that brought this process up
+            // (applied) or that it survived (failed, rolled back).
+            onOutcome: async (outcome, details) => {
+                const { handleSelfUpdateOutcome } =
+                    await import('../triggers/providers/docker/Docker');
+                handleSelfUpdateOutcome(outcome, details, watcherLog);
+            },
         }).catch(() => false);
         tasks.push(task);
     }

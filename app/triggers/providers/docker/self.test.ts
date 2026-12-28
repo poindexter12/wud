@@ -14,6 +14,8 @@ import {
     isRunningInContainer,
     isSelfContainer,
     readSelfUpdatePayload,
+    readSelfUpdatePayloadFromInspect,
+    resolveSocketBindSource,
     runSelfUpdate,
     waitForHealthy,
 } from './self';
@@ -1148,5 +1150,127 @@ describe('cleanupSelfUpdateHelper', () => {
         ).resolves.toBe(false);
         expect(helperRemove).toHaveBeenCalledTimes(1);
         expect(imageRemove).not.toHaveBeenCalled();
+    });
+});
+
+describe('resolveSocketBindSource (fork)', () => {
+    const mounts = [
+        { Source: '/srv/wud', Destination: '/data' },
+        { Source: '/srv/wud/sock', Destination: '/data/sock' },
+        { Source: '/run/docker.sock', Destination: '/var/run/docker.sock' },
+        { Source: '/srv/other', Destination: '/sock/' },
+    ];
+    test.each([
+        ['/data/sock/docker.sock', '/srv/wud/sock/docker.sock'],
+        ['/data/other.sock', '/srv/wud/other.sock'],
+        ['/var/run/docker.sock', '/run/docker.sock'],
+        ['/sock/docker.sock', '/srv/other/docker.sock'],
+        ['/datax/docker.sock', '/datax/docker.sock'],
+        ['/tmp/docker.sock', '/tmp/docker.sock'],
+    ])('%s -> %s', (socket, expected) => {
+        expect(resolveSocketBindSource({ Mounts: mounts }, socket)).toEqual(
+            expected,
+        );
+    });
+    test('no mounts: unchanged', () => {
+        expect(resolveSocketBindSource(undefined, '/sock/docker.sock')).toBe(
+            '/sock/docker.sock',
+        );
+        expect(resolveSocketBindSource({}, '/sock/docker.sock')).toBe(
+            '/sock/docker.sock',
+        );
+    });
+});
+
+describe('readSelfUpdatePayloadFromInspect (fork)', () => {
+    test('reads the payload from the helper env', () => {
+        const payload = { containerId: 'x', notice: { key: 'w/wud' } };
+        expect(
+            readSelfUpdatePayloadFromInspect({
+                Config: {
+                    Env: [
+                        'PATH=/bin',
+                        `${SELF_UPDATE_PAYLOAD_ENV}=${JSON.stringify(payload)}`,
+                    ],
+                },
+            }),
+        ).toEqual(payload);
+    });
+    test('undefined without one, or when it is not JSON', () => {
+        expect(readSelfUpdatePayloadFromInspect({ Config: { Env: [] } })).toBe(
+            undefined,
+        );
+        expect(
+            readSelfUpdatePayloadFromInspect({
+                Config: { Env: [`${SELF_UPDATE_PAYLOAD_ENV}={`] },
+            }),
+        ).toBe(undefined);
+        expect(readSelfUpdatePayloadFromInspect(undefined)).toBe(undefined);
+    });
+});
+
+describe('cleanupSelfUpdateHelper outcome (fork)', () => {
+    const payload = { containerId: 'x', notice: { key: 'w/wud' } };
+    const helper = (exitCode) => ({
+        Id: 'helper-1',
+        Image: 'sha256:old',
+        State: { Running: false, Status: 'exited', ExitCode: exitCode },
+        Config: {
+            Labels: {},
+            Env: [`${SELF_UPDATE_PAYLOAD_ENV}=${JSON.stringify(payload)}`],
+        },
+    });
+    const api = (inspect) => {
+        const remove = jest.fn(() => Promise.resolve());
+        return {
+            remove,
+            dockerApi: {
+                getContainer: jest.fn(() => ({
+                    inspect: jest.fn(() => Promise.resolve(inspect)),
+                    remove,
+                })),
+            },
+        };
+    };
+
+    test.each([
+        [0, 'applied', 1],
+        [1, 'failed', 0],
+    ])('exit %s reports %s', async (code, outcome, removed) => {
+        const { dockerApi, remove } = api(helper(code));
+        const onOutcome = jest.fn();
+        await cleanupSelfUpdateHelper(dockerApi, log, { onOutcome });
+        expect(onOutcome).toHaveBeenCalledWith(outcome, {
+            helperId: 'helper-1',
+            exitCode: code,
+            payload,
+        });
+        expect(remove).toHaveBeenCalledTimes(removed);
+    });
+
+    test('a running helper is not reported until it exits', async () => {
+        const { dockerApi } = api({
+            ...helper(0),
+            State: { Running: true, Status: 'running' },
+        });
+        const onOutcome = jest.fn();
+        await cleanupSelfUpdateHelper(dockerApi, log, {
+            onOutcome,
+            maxWaitMs: 5,
+            pollIntervalMs: 1,
+        });
+        expect(onOutcome).not.toHaveBeenCalled();
+    });
+
+    test('a throwing reporter does not stop the cleanup', async () => {
+        const { dockerApi, remove } = api(helper(0));
+        await expect(
+            cleanupSelfUpdateHelper(dockerApi, log, {
+                onOutcome: () => {
+                    throw new Error('boom');
+                },
+            }),
+        ).resolves.toBe(true);
+        expect(remove).toHaveBeenCalledTimes(1);
     });
 });

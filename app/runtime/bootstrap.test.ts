@@ -182,7 +182,11 @@ describe('bootstrap', () => {
         expect(cleanupSelfUpdateHelper).toHaveBeenCalledWith(
             dockerApi,
             watcherLog,
-            { prune: true, maxWaitMs: 120_000 },
+            {
+                prune: true,
+                maxWaitMs: 120_000,
+                onOutcome: expect.any(Function),
+            },
         );
     });
 });

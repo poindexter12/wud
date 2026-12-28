@@ -34,9 +34,13 @@ import {
     SELF_UPDATE_HELPER_NAME,
     SELF_UPDATE_PAYLOAD_ENV,
     SELF_UPDATE_PRUNE_LABEL,
+    SelfUpdateNotice,
     SelfUpdatePayload,
+    cleanupSelfUpdateHelper,
     getSelfContainerId,
     isSelfContainer,
+    readSelfUpdatePayloadFromInspect,
+    resolveSocketBindSource,
 } from './self';
 import {
     buildHelperNetworkAndHostConfig,
@@ -111,12 +115,79 @@ function forgetRolledBackUpdate(key: string): void {
     storeRollback.deleteRolledBackTarget(key);
 }
 
+/** Self-update helpers already reported by this process (fork). */
+const reportedSelfUpdateHelpers = new Set<string>();
+
+/**
+ * Report a self-update once its helper has exited (fork).
+ *
+ * - `applied` (exit 0), seen by the new WUD at startup: the update success
+ *   event, as for any other container, and the rolled-back hold is lifted.
+ * - `failed`, seen by the old WUD (restarted by the helper's rollback, or
+ *   still running when it failed before the stop): the target is held like a
+ *   rolled-back update, so the same build is not retried at every watch, and
+ *   a rollback event is sent once (the hold also marks it as reported across
+ *   restarts).
+ */
+export function handleSelfUpdateOutcome(
+    outcome: 'applied' | 'failed',
+    details: {
+        helperId?: string;
+        exitCode?: number;
+        payload?: SelfUpdatePayload;
+    },
+    log: Logger,
+): void {
+    const notice = details.payload?.notice;
+    if (!notice) {
+        log.debug('Self-update helper without a notice; nothing to report');
+        return;
+    }
+    if (details.helperId) {
+        if (reportedSelfUpdateHelpers.has(details.helperId)) {
+            return;
+        }
+        reportedSelfUpdateHelpers.add(details.helperId);
+    }
+    const container = notice.container as unknown as Container;
+    if (outcome === 'applied') {
+        forgetRolledBackUpdate(notice.key);
+        log.info(`Self-update of ${container.name} applied`);
+        event.emitContainerUpdateSuccess(container);
+        return;
+    }
+    if (getRolledBackUpdate(notice.key) === notice.target) {
+        log.debug(
+            `Self-update failure of ${container.name} already reported (${notice.target})`,
+        );
+        return;
+    }
+    rememberRolledBackUpdate(notice.key, notice.target);
+    log.warn(
+        `Self-update of ${container.name} failed (helper exit code ${details.exitCode ?? 'unknown'}); kept the previous image and holding ${notice.target}`,
+    );
+    const rollbackReport: RollbackReport = {
+        scope: 'container',
+        container,
+        oldImageRef: notice.oldImageRef,
+        newImageRef: notice.newImageRef,
+        reason: 'self-update failed',
+        status: 'succeeded',
+        error: {
+            step: 'self-update',
+            message: `helper ${SELF_UPDATE_HELPER_NAME} exited with code ${details.exitCode ?? 'unknown'}`,
+        },
+    };
+    event.emitContainerRollback(rollbackReport);
+}
+
 /**
  * Forget every remembered rollback and update in progress (tests only).
  */
 export function resetUpdateState(): void {
     resetUpdates();
     rolledBackUpdates.clear();
+    reportedSelfUpdateHelpers.clear();
 }
 
 export interface PreloadTarget {
@@ -1422,6 +1493,59 @@ class Docker extends Trigger {
     }
 
     /**
+     * Refuse to start a self-update over a helper that is still running, or
+     * that failed with the same target and was not reported yet (fork): the
+     * WUD restarted by a rollback can watch before its startup cleanup has
+     * seen the helper exit.
+     */
+    async checkPreviousSelfUpdateHelper(
+        dockerApi: Dockerode,
+        notice: SelfUpdateNotice | undefined,
+        logContainer: Logger,
+    ): Promise<void> {
+        let inspect: Dockerode.ContainerInspectInfo | undefined;
+        try {
+            inspect = await dockerApi
+                .getContainer(SELF_UPDATE_HELPER_NAME)
+                .inspect();
+        } catch {
+            return;
+        }
+        if (!inspect?.State) {
+            return;
+        }
+        if (
+            inspect.State.Running === true ||
+            inspect.State.Status === 'created' ||
+            inspect.State.Status === 'restarting'
+        ) {
+            throw new Error(
+                `A self-update is already in progress (${SELF_UPDATE_HELPER_NAME} is ${inspect.State.Status})`,
+            );
+        }
+        const previous = readSelfUpdatePayloadFromInspect(inspect)?.notice;
+        if (
+            inspect.State.ExitCode !== 0 &&
+            notice &&
+            previous?.key === notice.key &&
+            previous?.target === notice.target
+        ) {
+            handleSelfUpdateOutcome(
+                'failed',
+                {
+                    helperId: inspect.Id,
+                    exitCode: inspect.State.ExitCode,
+                    payload: readSelfUpdatePayloadFromInspect(inspect),
+                },
+                logContainer,
+            );
+            throw new Error(
+                `The self-update to ${notice.target} failed before (see docker logs ${SELF_UPDATE_HELPER_NAME}); it is not retried automatically`,
+            );
+        }
+    }
+
+    /**
      * Hand the swap over to a short-lived helper container.
      *
      * WUD cannot replace its own container in-process: stopping it kills the
@@ -1435,6 +1559,7 @@ class Docker extends Trigger {
         currentContainerSpec: Dockerode.ContainerInspectInfo,
         containerToCreate: Dockerode.ContainerCreateOptions,
         logContainer: Logger,
+        notice?: SelfUpdateNotice,
     ): Promise<void> {
         const {
             socket: socketPath,
@@ -1456,6 +1581,7 @@ class Docker extends Trigger {
             multinetworkfallback:
                 this.configuration.multinetworkfallback !== false,
             healthTimeoutMs: this.configuration.selfupdatetimeout,
+            ...(notice ? { notice } : {}),
         };
 
         let helperHostConfig: Dockerode.HostConfig;
@@ -1494,9 +1620,20 @@ class Docker extends Trigger {
             helperNetworkingConfig = networkAndHostConfig.NetworkingConfig;
         } else {
             payload.socketPath = '/var/run/docker.sock';
+            // Fork: the bind source is a host path; map the socket WUD sees
+            // through its own mounts.
+            const socketSource = resolveSocketBindSource(
+                currentContainerSpec,
+                socketPath!,
+            );
+            if (socketSource !== socketPath) {
+                logContainer.info(
+                    `Self-update helper gets the Docker socket from ${socketSource} (${socketPath} in this container)`,
+                );
+            }
             helperHostConfig = {
                 AutoRemove: false,
-                Binds: [`${socketPath}:/var/run/docker.sock`],
+                Binds: [`${socketSource}:/var/run/docker.sock`],
                 RestartPolicy: { Name: 'no' },
             };
         }
@@ -1507,6 +1644,11 @@ class Docker extends Trigger {
         // success, the newly started WUD container removes the exited helper
         // (and prunes the previous image when `prune` is enabled).
         const helperName = SELF_UPDATE_HELPER_NAME;
+        await this.checkPreviousSelfUpdateHelper(
+            dockerApi,
+            notice,
+            logContainer,
+        );
         try {
             await dockerApi
                 .getContainer(helperName)
@@ -1551,6 +1693,18 @@ class Docker extends Trigger {
         logContainer.info(
             `Helper container ${helperName} started; this container is about to be replaced`,
         );
+
+        // Fork: when the helper fails before it stops this container, this
+        // process is still the one running: watch for that and report it.
+        void cleanupSelfUpdateHelper(dockerApi, logContainer, {
+            maxWaitMs:
+                (this.configuration.selfupdatetimeout ?? 120_000) + 600_000,
+            onOutcome: (outcome, details) => {
+                if (outcome === 'failed') {
+                    handleSelfUpdateOutcome(outcome, details, logContainer);
+                }
+            },
+        }).catch(() => undefined);
     }
 
     /**
@@ -2075,6 +2229,16 @@ class Docker extends Trigger {
                 currentContainerSpec,
                 containerToCreateInspect,
                 logContainer,
+                {
+                    container: verifiedContainer as unknown as Record<
+                        string,
+                        unknown
+                    >,
+                    key: getUpdateKey(container),
+                    target: getUpdateTarget(container),
+                    oldImageRef: currentContainerSpec.Config?.Image,
+                    newImageRef: containerToCreateInspect.Image,
+                },
             );
             return undefined;
         }

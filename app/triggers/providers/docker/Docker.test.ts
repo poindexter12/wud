@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { ValidationError } from 'joi';
 import Docker, {
+    handleSelfUpdateOutcome,
     resetUpdateState,
     reconcileEnv,
     reconcileLabels,
@@ -6175,6 +6176,327 @@ describe('Network mode & unified rename-first swap (#1650)', () => {
             expect(rollbackEventSpy).not.toHaveBeenCalled();
         } finally {
             rollbackEventSpy.mockRestore();
+        }
+    });
+});
+
+describe('self-update (fork)', () => {
+    afterEach(() => {
+        resetUpdateState();
+        docker.configuration = configurationValid;
+    });
+
+    const spawnHelper = async (watcherSocket, selfMounts) => {
+        const { dockerApi, createContainer } = buildSelfUpdateDockerApi();
+        const inspect = {
+            Name: '/wud',
+            Id: '123456798',
+            Image: 'sha256:currentimage',
+            State: { Running: true },
+            Config: { Hostname: '123456798', Image: 'example/wud:1' },
+            HostConfig: {},
+            NetworkSettings: { Networks: {} },
+            Mounts: selfMounts,
+        };
+        dockerApi.getContainer = () =>
+            Promise.resolve({
+                inspect: () => Promise.resolve(inspect),
+                stop: jest.fn(),
+                remove: jest.fn(),
+                start: () => Promise.resolve(),
+                rename: () => Promise.resolve(),
+            });
+        const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+            dockerApi,
+            configuration: { socket: watcherSocket },
+        });
+        const selfSpy = jest
+            .spyOn(docker, 'resolveSelfContainerId')
+            .mockResolvedValue('123456798');
+        docker.configuration = { ...configurationValid, selfupdate: true };
+        try {
+            await docker.trigger({
+                ...selfContainer,
+                result: { tag: '9.0.3', digest: 'sha256:new' },
+            });
+        } finally {
+            watcherSpy.mockRestore();
+            selfSpy.mockRestore();
+        }
+        const helperSpec = createContainer.mock.calls[0][0];
+        const payload = JSON.parse(
+            helperSpec.Env[0].replace('WUD_SELF_UPDATE_PAYLOAD=', ''),
+        );
+        return { helperSpec, payload };
+    };
+
+    test('the helper gets the host path of a socket mounted from a folder', async () => {
+        const { helperSpec, payload } = await spawnHelper('/sock/docker.sock', [
+            {
+                Type: 'bind',
+                Source: '/srv/wud/sock',
+                Destination: '/sock',
+            },
+            { Type: 'volume', Source: '/var/lib/x', Destination: '/store' },
+        ]);
+        expect(helperSpec.HostConfig.Binds).toEqual([
+            '/srv/wud/sock/docker.sock:/var/run/docker.sock',
+        ]);
+        expect(payload.socketPath).toEqual('/var/run/docker.sock');
+    });
+
+    test('control: a socket that is not under a mount is bound as before', async () => {
+        const { helperSpec } = await spawnHelper('/var/run/docker.sock', [
+            { Type: 'bind', Source: '/srv/wud/sock', Destination: '/sock' },
+        ]);
+        expect(helperSpec.HostConfig.Binds).toEqual([
+            '/var/run/docker.sock:/var/run/docker.sock',
+        ]);
+    });
+
+    test('the payload carries the notice for the next WUD', async () => {
+        const { payload } = await spawnHelper('/var/run/docker.sock', []);
+        expect(payload.notice).toEqual(
+            expect.objectContaining({
+                key: 'test/wud',
+                target: 'getwud/wud:9.0.3@sha256:new',
+                oldImageRef: 'example/wud:1',
+                newImageRef: 'my-registry/getwud/wud:9.0.3',
+            }),
+        );
+        expect(payload.notice.container.name).toEqual('wud');
+    });
+
+    const notice = {
+        container: {
+            ...selfContainer,
+            result: { tag: '9.0.3', digest: 'sha256:new' },
+        },
+        key: 'test/wud',
+        target: 'getwud/wud:9.0.3@sha256:new',
+        oldImageRef: 'example/wud:1',
+        newImageRef: 'example/wud:2',
+    };
+
+    test('an applied self-update sends the success event and lifts the hold', () => {
+        const successSpy = jest
+            .spyOn(event, 'emitContainerUpdateSuccess')
+            .mockImplementation(() => {});
+        const rollbackSpy = jest
+            .spyOn(event, 'emitContainerRollback')
+            .mockImplementation(() => {});
+        try {
+            handleSelfUpdateOutcome(
+                'failed',
+                { helperId: 'h1', exitCode: 1, payload: { notice } },
+                log,
+            );
+            expect(docker.getRolledBackRefusal(notice.container)).toMatch(
+                /rolled back/,
+            );
+            handleSelfUpdateOutcome(
+                'applied',
+                { helperId: 'h2', exitCode: 0, payload: { notice } },
+                log,
+            );
+            expect(successSpy).toHaveBeenCalledTimes(1);
+            expect(successSpy.mock.calls[0][0].name).toEqual('wud');
+            expect(
+                docker.getRolledBackRefusal(notice.container),
+            ).toBeUndefined();
+        } finally {
+            successSpy.mockRestore();
+            rollbackSpy.mockRestore();
+        }
+    });
+
+    test('a failed self-update holds the target and sends one rollback event', () => {
+        const rollbackSpy = jest
+            .spyOn(event, 'emitContainerRollback')
+            .mockImplementation(() => {});
+        const successSpy = jest
+            .spyOn(event, 'emitContainerUpdateSuccess')
+            .mockImplementation(() => {});
+        try {
+            expect(
+                docker.getRolledBackRefusal(notice.container),
+            ).toBeUndefined();
+            handleSelfUpdateOutcome(
+                'failed',
+                { helperId: 'h1', exitCode: 1, payload: { notice } },
+                log,
+            );
+            expect(rollbackSpy).toHaveBeenCalledTimes(1);
+            expect(rollbackSpy.mock.calls[0][0]).toEqual(
+                expect.objectContaining({
+                    scope: 'container',
+                    reason: 'self-update failed',
+                    oldImageRef: 'example/wud:1',
+                    newImageRef: 'example/wud:2',
+                }),
+            );
+            expect(docker.getRolledBackRefusal(notice.container)).toMatch(
+                /not retried automatically/,
+            );
+            // Same helper seen again (both watchers) and after a restart
+            // (new process, same held target): reported once.
+            handleSelfUpdateOutcome(
+                'failed',
+                { helperId: 'h1', exitCode: 1, payload: { notice } },
+                log,
+            );
+            handleSelfUpdateOutcome(
+                'failed',
+                { helperId: 'h1b', exitCode: 1, payload: { notice } },
+                log,
+            );
+            expect(rollbackSpy).toHaveBeenCalledTimes(1);
+            expect(successSpy).not.toHaveBeenCalled();
+        } finally {
+            rollbackSpy.mockRestore();
+            successSpy.mockRestore();
+        }
+    });
+
+    test('a held self-update is skipped at the next watch', () => {
+        handleSelfUpdateOutcome(
+            'failed',
+            { helperId: 'h1', exitCode: 1, payload: { notice } },
+            log,
+        );
+        expect(
+            docker.getRolledBackRefusal({
+                ...notice.container,
+                result: { tag: '9.0.4', digest: 'sha256:newer' },
+            }),
+        ).toBeUndefined();
+        expect(docker.getRolledBackRefusal(notice.container)).toMatch(
+            /9\.0\.3 was rolled back/,
+        );
+    });
+
+    const helperState = (state, payloadNotice) => ({
+        Id: 'helper-old',
+        State: state,
+        Config: {
+            Env: [
+                `WUD_SELF_UPDATE_PAYLOAD=${JSON.stringify({ notice: payloadNotice })}`,
+            ],
+        },
+    });
+
+    const spawnOver = async (previousHelper) => {
+        const { dockerApi, createContainer } = buildSelfUpdateDockerApi();
+        const current = {
+            Name: '/wud',
+            Id: '123456798',
+            Image: 'sha256:currentimage',
+            State: { Running: true },
+            Config: { Hostname: '123456798' },
+            HostConfig: {},
+            NetworkSettings: { Networks: {} },
+        };
+        const helperRemove = jest.fn(() => Promise.resolve());
+        dockerApi.getContainer = (id) =>
+            id === 'wud-self-update'
+                ? {
+                      inspect: () => Promise.resolve(previousHelper),
+                      remove: helperRemove,
+                  }
+                : Promise.resolve({
+                      inspect: () => Promise.resolve(current),
+                      stop: jest.fn(),
+                      remove: jest.fn(),
+                      start: () => Promise.resolve(),
+                      rename: () => Promise.resolve(),
+                  });
+        const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+            dockerApi,
+            configuration: { socket: '/var/run/docker.sock' },
+        });
+        const selfSpy = jest
+            .spyOn(docker, 'resolveSelfContainerId')
+            .mockResolvedValue('123456798');
+        docker.configuration = { ...configurationValid, selfupdate: true };
+        try {
+            const result = await docker
+                .trigger({
+                    ...selfContainer,
+                    result: { tag: '9.0.3', digest: 'sha256:new' },
+                })
+                .then(
+                    () => undefined,
+                    (e) => e,
+                );
+            return { error: result, createContainer, helperRemove };
+        } finally {
+            watcherSpy.mockRestore();
+            selfSpy.mockRestore();
+        }
+    };
+
+    test('no second self-update while the helper still runs', async () => {
+        const { error, createContainer, helperRemove } = await spawnOver(
+            helperState({ Running: true, Status: 'running' }, notice),
+        );
+        expect(error?.message).toMatch(/already in progress/);
+        expect(createContainer).not.toHaveBeenCalled();
+        expect(helperRemove).not.toHaveBeenCalled();
+    });
+
+    test('a failed helper for the same target holds it instead of retrying', async () => {
+        const rollbackSpy = jest
+            .spyOn(event, 'emitContainerRollback')
+            .mockImplementation(() => {});
+        try {
+            const { error, createContainer } = await spawnOver(
+                helperState(
+                    { Running: false, Status: 'exited', ExitCode: 1 },
+                    notice,
+                ),
+            );
+            expect(error?.message).toMatch(/failed before/);
+            expect(createContainer).not.toHaveBeenCalled();
+            expect(rollbackSpy).toHaveBeenCalledTimes(1);
+            expect(docker.getRolledBackRefusal(notice.container)).toMatch(
+                /rolled back/,
+            );
+        } finally {
+            rollbackSpy.mockRestore();
+        }
+    });
+
+    test('control: a failed helper for another target is replaced', async () => {
+        const { error, createContainer, helperRemove } = await spawnOver(
+            helperState(
+                { Running: false, Status: 'exited', ExitCode: 1 },
+                { ...notice, target: 'getwud/wud:9.0.2@sha256:old' },
+            ),
+        );
+        expect(error).toBeUndefined();
+        expect(helperRemove).toHaveBeenCalledTimes(1);
+        expect(createContainer).toHaveBeenCalledTimes(1);
+    });
+
+    test('a helper without a notice reports nothing', () => {
+        const rollbackSpy = jest
+            .spyOn(event, 'emitContainerRollback')
+            .mockImplementation(() => {});
+        const successSpy = jest
+            .spyOn(event, 'emitContainerUpdateSuccess')
+            .mockImplementation(() => {});
+        try {
+            handleSelfUpdateOutcome(
+                'failed',
+                { exitCode: 1, payload: {} },
+                log,
+            );
+            handleSelfUpdateOutcome('applied', { exitCode: 0 }, log);
+            expect(rollbackSpy).not.toHaveBeenCalled();
+            expect(successSpy).not.toHaveBeenCalled();
+        } finally {
+            rollbackSpy.mockRestore();
+            successSpy.mockRestore();
         }
     });
 });

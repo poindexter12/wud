@@ -194,7 +194,10 @@ so the code performing the swap is always known to support it, and it:
 
 For socket-based watchers, the helper mounts the same Docker socket; for
 `WUD_WATCHER_{watcher_name}_HOST` watchers, it connects over TCP/TLS without
-mounting `/var/run/docker.sock`. The helper is named `wud-self-update` and is
+mounting `/var/run/docker.sock`. When the watcher's socket sits under a folder
+mounted into WUD (for example a socket proxy's socket at `/sock/docker.sock`,
+from a host folder mounted at `/sock`), the helper is given the host path of
+that socket, read from WUD's own mounts (fork). The helper is named `wud-self-update` and is
 created with `AutoRemove: false`:
 
 - **On success** (exit code `0`): once the replacement WUD container starts and
@@ -204,6 +207,13 @@ created with `AutoRemove: false`:
 - **On failure** (non-zero exit code): `wud-self-update` is kept so you can
   inspect its logs with `docker logs wud-self-update`. The next self-update
   replaces it, so at most one is ever left behind.
+- **Notifications and hold (fork)**: the new WUD sends the update success event
+  for itself once the helper has exited cleanly, so triggers subscribed to
+  `success` (command triggers included) report it. After a failure, the WUD
+  still or again running sends a rollback event once and holds that version like
+  a rolled-back update: it is not retried automatically until another version is
+  found (run the trigger manually to retry it). Both need the fork on the WUD
+  that runs the helper, which is the WUD before the update.
 
 :::warning[Socket Proxy, TCP & mTLS Watchers]
 Self-update supports watchers configured with `WUD_WATCHER_{watcher_name}_HOST`
