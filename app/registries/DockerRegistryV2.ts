@@ -22,11 +22,72 @@ export interface BearerChallenge {
  * Docker Registry V2 Base class.
  * Implements common patterns and behaviors specified by Docker Registry HTTP API V2.
  */
+/**
+ * How long a token is reused: its expires_in less 5 s (a short one as is),
+ * or 60 s, the spec's default, when the endpoint gives none.
+ */
+function tokenTtlSeconds(expiresIn: unknown): number {
+    return typeof expiresIn === 'number' && expiresIn > 0
+        ? expiresIn > 10
+            ? expiresIn - 5
+            : expiresIn
+        : 60;
+}
+
+export interface RegistryToken {
+    token: string;
+    expires_in?: number;
+}
+
 export class DockerRegistryV2 extends Registry {
     /**
      * Regex pattern used to match image URLs.
      */
     protected registryPattern?: RegExp;
+
+    /** Token requests in flight by cache key, so parallel requests share one. */
+    private readonly bearerTokenRequests = new Map<string, Promise<string>>();
+
+    /**
+     * A bearer token from a provider's own token endpoint (`fetchToken`),
+     * kept in the same cache as the challenge flow's tokens and reused until
+     * it nears expiry. A token endpoint is rate limited like the registry
+     * itself, and a watch otherwise asks it once for every request it makes.
+     */
+    protected async reuseBearerToken(
+        cacheKey: string,
+        fetchToken: () => Promise<RegistryToken>,
+    ): Promise<string> {
+        const cached = this.bearerTokenCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            return cached.token;
+        }
+        const pending = this.bearerTokenRequests.get(cacheKey);
+        if (pending) {
+            return pending;
+        }
+        const request = fetchToken()
+            .then((data) => {
+                if (data?.token) {
+                    this.bearerTokenCache.set(cacheKey, {
+                        token: data.token,
+                        expiresAt:
+                            Date.now() +
+                            tokenTtlSeconds(data.expires_in) * 1000,
+                    });
+                }
+                return data.token;
+            })
+            .finally(() => this.bearerTokenRequests.delete(cacheKey));
+        this.bearerTokenRequests.set(cacheKey, request);
+        return request;
+    }
+
+    protected dropCachedAuth(): boolean {
+        const held = this.bearerTokenCache.size > 0;
+        this.bearerTokenCache.clear();
+        return held;
+    }
 
     parseWebhook(body: unknown): RegistryPushHint[] {
         return parseDistributionEvents(body);
@@ -532,14 +593,9 @@ export class DockerRegistryV2 extends Registry {
             // non-conformantly return `access_token` instead.
             const token = response.data?.token || response.data?.access_token;
             if (token) {
-                const expiresIn = response.data?.expires_in;
-                const ttlSeconds =
-                    typeof expiresIn === 'number' && expiresIn > 0
-                        ? expiresIn > 10
-                            ? expiresIn - 5
-                            : expiresIn
-                        : 60;
-                const expiresAt = Date.now() + ttlSeconds * 1000;
+                const expiresAt =
+                    Date.now() +
+                    tokenTtlSeconds(response.data?.expires_in) * 1000;
                 this.bearerTokenCache.set(cacheKey, { token, expiresAt });
             }
             return token;

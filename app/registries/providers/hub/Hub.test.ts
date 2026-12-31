@@ -112,6 +112,77 @@ describe('Docker Hub Registry tests', () => {
         expect(result.headers.Authorization).toBe('Bearer auth-token');
     });
 
+    test('should reuse a token per repository until it nears expiry', async () => {
+        httpRequest
+            .mockResolvedValueOnce({
+                data: { token: 'nginx-1', expires_in: 300 },
+            })
+            .mockResolvedValueOnce({
+                data: { token: 'redis-1', expires_in: 300 },
+            })
+            .mockResolvedValueOnce({
+                data: { token: 'nginx-2', expires_in: 300 },
+            });
+        hub.getAuthCredentials = jest.fn().mockReturnValue(null);
+        const now = Date.now();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+        const auth = async (name) =>
+            (await hub.authenticate({ name }, { headers: {} })).headers
+                .Authorization;
+
+        expect(await auth('library/nginx')).toBe('Bearer nginx-1');
+        expect(await auth('library/nginx')).toBe('Bearer nginx-1');
+        expect(await auth('library/redis')).toBe('Bearer redis-1');
+        expect(httpRequest).toHaveBeenCalledTimes(2);
+
+        // 300 s, reused for 295 s.
+        clock.mockReturnValue(now + 294_000);
+        expect(await auth('library/nginx')).toBe('Bearer nginx-1');
+        clock.mockReturnValue(now + 296_000);
+        expect(await auth('library/nginx')).toBe('Bearer nginx-2');
+        expect(httpRequest).toHaveBeenCalledTimes(3);
+        clock.mockRestore();
+    });
+
+    test('should share one token request between parallel requests', async () => {
+        let resolveToken;
+        httpRequest.mockReturnValueOnce(
+            new Promise((resolve) => {
+                resolveToken = resolve;
+            }),
+        );
+        hub.getAuthCredentials = jest.fn().mockReturnValue(null);
+        const both = Promise.all([
+            hub.authenticate({ name: 'library/nginx' }, { headers: {} }),
+            hub.authenticate({ name: 'library/nginx' }, { headers: {} }),
+        ]);
+        resolveToken({ data: { token: 'shared', expires_in: 300 } });
+
+        const results = await both;
+
+        expect(results.map((r) => r.headers.Authorization)).toEqual([
+            'Bearer shared',
+            'Bearer shared',
+        ]);
+        expect(httpRequest).toHaveBeenCalledTimes(1);
+    });
+
+    test('should drop its tokens so a refused one is fetched again', async () => {
+        httpRequest
+            .mockResolvedValueOnce({ data: { token: 'old', expires_in: 300 } })
+            .mockResolvedValueOnce({ data: { token: 'new', expires_in: 300 } });
+        hub.getAuthCredentials = jest.fn().mockReturnValue(null);
+        await hub.authenticate({ name: 'library/nginx' }, { headers: {} });
+
+        expect(hub.dropCachedAuth()).toBe(true);
+        expect(hub.dropCachedAuth()).toBe(false);
+        const result = await hub.authenticate(
+            { name: 'library/nginx' },
+            { headers: {} },
+        );
+        expect(result.headers.Authorization).toBe('Bearer new');
+    });
+
     test('should authenticate without credentials', async () => {
         httpRequest.mockResolvedValue({ data: { token: 'public-token' } });
 

@@ -62,6 +62,7 @@ function mockRegistry({
 } = {}) {
     const requests: string[] = [];
     let authentications = 0;
+    let registryRequests = 0;
     jest.mocked(httpRequest).mockImplementation(
         async (options: HttpRequestOptions) => {
             const method = (options.method ?? 'GET').toLowerCase();
@@ -101,11 +102,15 @@ function mockRegistry({
                     },
                 ],
             };
+            // Tokens are reused, so the auth failure comes the way a real one
+            // does: the registry refuses the token on the third request, and
+            // fetching a new one fails.
             if (url?.startsWith('https://auth.docker.io/token?')) {
-                if (++authentications === 3 && failure === 'auth-404')
+                if (++authentications === 2 && failure === 'auth-404')
                     fail(404);
                 return response(200, { token: 'test-only' });
             }
+            if (failure === 'auth-404' && ++registryRequests === 3) fail(401);
             const [part, ref] =
                 url
                     ?.slice((endpoint + '/library/example/').length)

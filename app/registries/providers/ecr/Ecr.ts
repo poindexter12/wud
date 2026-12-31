@@ -7,7 +7,7 @@ import {
     getUserAgent,
     resolveNextPageUrl,
 } from '../../Registry';
-import DockerRegistryV2 from '../../DockerRegistryV2';
+import DockerRegistryV2, { type RegistryToken } from '../../DockerRegistryV2';
 
 const ECR_PUBLIC_GALLERY_HOSTNAME = 'public.ecr.aws';
 
@@ -147,20 +147,27 @@ export class Ecr extends DockerRegistryV2 {
         const requestOptionsWithAuth = requestOptions;
         // Public ECR gallery in priority
         if (image.registry.url.includes(ECR_PUBLIC_GALLERY_HOSTNAME)) {
-            const response = await httpRequest<{ token: string }>({
-                method: 'GET',
-                url: 'https://public.ecr.aws/token/',
-                headers: {
-                    Accept: 'application/json',
-                    'User-Agent': getUserAgent(),
-                },
-                ...(this.configuration?.proxy
-                    ? { proxy: this.configuration.proxy }
-                    : {}),
-            });
+            // One anonymous token serves every public repository.
+            const token = await this.reuseBearerToken(
+                `${ECR_PUBLIC_GALLERY_HOSTNAME}:::public`,
+                async () =>
+                    (
+                        await httpRequest<RegistryToken>({
+                            method: 'GET',
+                            url: 'https://public.ecr.aws/token/',
+                            headers: {
+                                Accept: 'application/json',
+                                'User-Agent': getUserAgent(),
+                            },
+                            ...(this.configuration?.proxy
+                                ? { proxy: this.configuration.proxy }
+                                : {}),
+                        })
+                    ).data,
+            );
             requestOptionsWithAuth.headers =
                 requestOptionsWithAuth.headers || {};
-            requestOptionsWithAuth.headers.Authorization = `Bearer ${response.data.token}`;
+            requestOptionsWithAuth.headers.Authorization = `Bearer ${token}`;
             // Private registry
         } else if (this.configuration.accesskeyid) {
             const accountId = image.registry.url.split('.')[0];
