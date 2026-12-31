@@ -1239,15 +1239,121 @@ describe('registry request throttling', () => {
         expect(httpRequest).toHaveBeenCalledTimes(3);
     });
 
-    test('should stop after two retries and preserve the original error', async () => {
+    test('should stop after four retries and preserve the original error', async () => {
+        const registryMocked = new Registry();
+        const error = rateLimitError();
+        httpRequest.mockRejectedValue(error);
+        jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        const timeout = runTimeoutsImmediately();
+
+        await expect(request(registryMocked)).rejects.toBe(error);
+
+        expect(httpRequest).toHaveBeenCalledTimes(5);
+        expect(timeout.mock.calls.map((call) => call[1])).toEqual([
+            1500, 3000, 6000, 12000,
+        ]);
+    });
+
+    test('should not retry an alias lookup, which its cache defers', async () => {
         const registryMocked = new Registry();
         const error = rateLimitError();
         httpRequest.mockRejectedValue(error);
         runTimeoutsImmediately();
 
-        await expect(request(registryMocked)).rejects.toBe(error);
+        await expect(
+            registryMocked.callRegistry({
+                image: {},
+                url: 'url',
+                alias: true,
+                resolveWithFullResponse: true,
+            }),
+        ).rejects.toBe(error);
 
-        expect(httpRequest).toHaveBeenCalledTimes(3);
+        expect(httpRequest).toHaveBeenCalledTimes(1);
+    });
+
+    test('should name the failing request, without its query', async () => {
+        const registryMocked = new Registry();
+        const warn = jest.fn();
+        registryMocked.log = { warn, debug: jest.fn(), info: jest.fn() };
+        httpRequest.mockRejectedValue({
+            response: { status: 503, headers: { get: () => undefined } },
+        });
+
+        await expect(
+            request(
+                registryMocked,
+                'https://registry.example.com/v2/org/app/tags/list?n=1000&last=x',
+            ),
+        ).rejects.toBeDefined();
+
+        expect(warn).toHaveBeenCalledWith(
+            'Registry request failed: GET /v2/org/app/tags/list -> HTTP 503',
+        );
+    });
+
+    test('should name a rate-limited request after its retries', async () => {
+        const registryMocked = new Registry();
+        const warn = jest.fn();
+        registryMocked.log = { warn, debug: jest.fn(), info: jest.fn() };
+        httpRequest.mockRejectedValue(rateLimitError());
+        runTimeoutsImmediately();
+
+        await expect(
+            request(
+                registryMocked,
+                'https://registry.example.com/v2/org/app/manifests/1.2.3',
+            ),
+        ).rejects.toBeDefined();
+
+        expect(warn).toHaveBeenLastCalledWith(
+            'Registry request failed: GET /v2/org/app/manifests/1.2.3 -> HTTP 429 after 4 retries',
+        );
+    });
+
+    test('should not log a 404, which callers act on', async () => {
+        const registryMocked = new Registry();
+        const warn = jest.fn();
+        registryMocked.log = { warn, debug: jest.fn(), info: jest.fn() };
+        httpRequest.mockRejectedValue({
+            response: { status: 404, headers: { get: () => undefined } },
+        });
+
+        await expect(request(registryMocked)).rejects.toBeDefined();
+
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    test('should fetch a new token once when a reused one is refused', async () => {
+        const registryMocked = new Registry();
+        const drop = jest
+            .spyOn(registryMocked, 'dropCachedAuth')
+            .mockReturnValue(true);
+        const authenticate = jest.spyOn(registryMocked, 'authenticate');
+        const refused = {
+            response: { status: 401, headers: { get: () => undefined } },
+        };
+        httpRequest
+            .mockRejectedValueOnce(refused)
+            .mockResolvedValueOnce({ data: { ok: true } });
+
+        await expect(request(registryMocked)).resolves.toEqual({ ok: true });
+
+        expect(drop).toHaveBeenCalledTimes(1);
+        expect(authenticate).toHaveBeenCalledTimes(2);
+        expect(httpRequest).toHaveBeenCalledTimes(2);
+    });
+
+    test('should not retry a 401 when no token was reused', async () => {
+        const registryMocked = new Registry();
+        const refused = {
+            response: { status: 401, headers: { get: () => undefined } },
+        };
+        httpRequest.mockRejectedValue(refused);
+
+        await expect(request(registryMocked)).rejects.toBe(refused);
+
+        expect(httpRequest).toHaveBeenCalledTimes(1);
     });
 
     test('should honor sub-second, decimal, and duration-unit Retry-After headers with minimum clamp', async () => {
@@ -2427,8 +2533,8 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
         await expect(registryMocked.getTags(testImage as any)).rejects.toThrow(
             'Too Many Requests',
         );
-        // 1 call for page 1 + 3 calls (1 initial + 2 retries) for page 2
-        expect(httpRequest).toHaveBeenCalledTimes(4);
+        // 1 call for page 1 + 5 calls (1 initial + 4 retries) for page 2
+        expect(httpRequest).toHaveBeenCalledTimes(6);
         expect(registryMocked.getCachedTags(testImage as any)).toBeUndefined();
         timeout.mockRestore();
     });

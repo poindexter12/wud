@@ -38,7 +38,7 @@ import { getVersion } from '../configuration';
 const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_PULL_CONCURRENCY = 1;
 const MAX_METADATA_CACHE_SIZE = 1000;
-const MAX_RATE_LIMIT_RETRIES = 2;
+const MAX_RATE_LIMIT_RETRIES = 4;
 const RATE_LIMIT_BACKOFF_BASE_MS = 2000;
 const MIN_RETRY_AFTER_MS = 100;
 const MAX_RETRY_AFTER_MS = 60000;
@@ -1667,6 +1667,7 @@ export class Registry extends Component {
             ...(rawLimit ? { maxBytes: rawLimit, timeout: 12000 } : {}),
         };
         let requestOptionsWithAuth: HttpRequestOptions | undefined;
+        let authRefreshed = false;
 
         for (let retry = 0; ; retry += 1) {
             try {
@@ -1721,11 +1722,33 @@ export class Registry extends Component {
                 const failure = rawLimit
                     ? new Error('Registry image metadata unavailable')
                     : error;
+                // A reused token the registry no longer accepts: fetch a new
+                // one, once.
+                if (
+                    errorStatus === 401 &&
+                    !authRefreshed &&
+                    this.dropCachedAuth()
+                ) {
+                    authRefreshed = true;
+                    requestOptionsWithAuth = undefined;
+                    retry -= 1;
+                    continue;
+                }
+                // An alias lookup is never retried: its cache defers the
+                // repository on a rate limit (tagAliases), and the update
+                // check goes on without the alias.
                 if (
                     alias ||
                     errorStatus !== 429 ||
                     retry >= MAX_RATE_LIMIT_RETRIES
                 ) {
+                    this.logRequestFailure(
+                        normalizedMethod,
+                        url,
+                        errorStatus,
+                        retry,
+                        alias,
+                    );
                     throw failure;
                 }
 
@@ -1736,6 +1759,13 @@ export class Registry extends Component {
                 ) {
                     this.log.warn(
                         `Registry rate limited; Retry-After exceeds ${MAX_RETRY_AFTER_MS}ms, deferring until the next check`,
+                    );
+                    this.logRequestFailure(
+                        normalizedMethod,
+                        url,
+                        errorStatus,
+                        retry,
+                        alias,
                     );
                     throw failure;
                 }
@@ -1750,6 +1780,41 @@ export class Registry extends Component {
                 await new Promise((resolve) => setTimeout(resolve, delay));
             }
         }
+    }
+
+    /**
+     * Forget any token this registry reuses between requests. True when one
+     * was dropped, so a request refused with 401 is worth one more try.
+     */
+    protected dropCachedAuth(): boolean {
+        return false;
+    }
+
+    /**
+     * Name the request a registry error came from: the method, the path (no
+     * query, which can carry a cursor or credentials) and the status. A 404
+     * is an answer callers act on, and an alias lookup fails quietly by
+     * design, so neither is logged.
+     */
+    private logRequestFailure(
+        method: string,
+        url: string,
+        status: number | undefined,
+        retries: number,
+        alias: boolean | undefined,
+    ) {
+        if (alias || status === 404) {
+            return;
+        }
+        let path: string;
+        try {
+            path = new URL(url).pathname;
+        } catch {
+            path = url.split('?')[0];
+        }
+        this.log.warn(
+            `Registry request failed: ${method} ${path} -> ${status === undefined ? 'no HTTP status' : `HTTP ${status}`}${retries > 0 ? ` after ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}`,
+        );
     }
 
     private async withRequestPermit<T>(request: () => Promise<T>): Promise<T> {

@@ -1,4 +1,5 @@
 import Custom from '../custom/Custom';
+import type { RegistryToken } from '../../DockerRegistryV2';
 import { getUserAgent } from '../../Registry';
 import { ContainerImage } from '../../../model/container';
 import { HttpRequestOptions, httpRequest } from '../../../http/client';
@@ -99,10 +100,13 @@ class Hub extends Custom {
             tokenRequest.headers!.Authorization = `Basic ${credentials}`;
         }
 
-        const response = await httpRequest<{ token: string }>(tokenRequest);
+        const token = await this.reuseBearerToken(
+            `hub:::${image.name}:::${credentials || ''}`,
+            async () => (await httpRequest<RegistryToken>(tokenRequest)).data,
+        );
         const requestOptionsWithAuth = requestOptions;
         requestOptionsWithAuth.headers = requestOptionsWithAuth.headers || {};
-        requestOptionsWithAuth.headers.Authorization = `Bearer ${response.data.token}`;
+        requestOptionsWithAuth.headers.Authorization = `Bearer ${token}`;
         return requestOptionsWithAuth;
     }
 

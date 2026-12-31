@@ -310,7 +310,8 @@ test('retag A -> B rejects a conflicting HEAD even with a valid GET digest', asy
         manifestGet: 1,
         head: 1,
         configGet: 0,
-        auth: 2,
+        // One token, reused for the HEAD.
+        auth: 1,
         other: 0,
     });
 });
@@ -346,7 +347,8 @@ test.each([null, 'not-a-digest', b.digest, hash(build('1.0.0').bytes)])(
             manifestGet: 1,
             head: 1,
             configGet: 1,
-            auth: 3,
+            // One token, reused for the HEAD and the config.
+            auth: 1,
             other: 0,
         });
     },
@@ -361,7 +363,8 @@ test('rejects a conflicting HEAD during an unverified retag without fetching con
         manifestGet: 1,
         head: 1,
         configGet: 0,
-        auth: 2,
+        // One token, reused for the HEAD.
+        auth: 1,
         other: 0,
     });
 });

@@ -32,6 +32,8 @@ ecr.configuration = {
 };
 
 beforeEach(() => {
+    // The public token is reused between requests: each test starts without one.
+    (ecr as any).dropCachedAuth();
     mockEcrSend.mockReset();
     mockEcrSend.mockResolvedValue({
         authorizationData: [
@@ -233,6 +235,36 @@ test('authenticate should use public ecr token endpoint for public.ecr.aws even 
         }),
     );
     expect(result.headers?.Authorization).toBe('Bearer public-token-123');
+});
+
+test('authenticate should reuse the public token across repositories until it nears expiry', async () => {
+    const httpMock = httpRequest as unknown as jest.Mock;
+    httpMock.mockReset();
+    httpMock
+        .mockResolvedValueOnce({ data: { token: 'public-1' } })
+        .mockResolvedValueOnce({ data: { token: 'public-2' } });
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const image = (name: string) =>
+        ({
+            name,
+            registry: { url: 'https://public.ecr.aws/v2' },
+        }) as ContainerImage;
+    const auth = async (name: string) =>
+        (await ecr.authenticate(image(name), { url: 'u', headers: {} })).headers
+            ?.Authorization;
+
+    expect(await auth('docker/library/alpine')).toBe('Bearer public-1');
+    expect(await auth('docker/library/redis')).toBe('Bearer public-1');
+    expect(httpMock).toHaveBeenCalledTimes(1);
+
+    // No expires_in: reused for 60 s.
+    clock.mockReturnValue(now + 59_000);
+    expect(await auth('docker/library/alpine')).toBe('Bearer public-1');
+    clock.mockReturnValue(now + 61_000);
+    expect(await auth('docker/library/alpine')).toBe('Bearer public-2');
+    expect(httpMock).toHaveBeenCalledTimes(2);
+    clock.mockRestore();
 });
 
 test('getTagsPage should use proper baseUrl for public and private ecr pagination', async () => {
